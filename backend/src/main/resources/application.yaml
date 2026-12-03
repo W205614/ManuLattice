@@ -1,0 +1,27 @@
+spring:
+  config:
+    import: "${MANULATTICE_CONFIG_IMPORT:optional:configtree:/run/secrets/}"
+  datasource:
+    url: "${DB_URL:jdbc:postgresql://db:5432/manulattice?currentSchema=app}"
+    username: "${DB_USER:manulattice_app}"
+    hikari:
+      connection-timeout: 5000
+      connection-init-sql: "SET lock_timeout = '3s'"
+  mvc:
+    problemdetails:
+      enabled: false
+server:
+  forward-headers-strategy: native
+  servlet:
+    session:
+      timeout: 30m
+      cookie:
+        http-only: true
+        same-site: lax
+        secure: "${SESSION_COOKIE_SECURE:false}"
+      tracking-modes: cookie
+  tomcat:
+    max-http-form-post-size: 16KB
+  error:
+    include-message: never
+    include-stacktrace: never

@@ -1,0 +1,92 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { ApiFailure, errorMessage, factoryPath, request } from './api'
+import { roleLabels } from './types'
+import type { FactoryAccess } from './types'
+import MembersPanel from './MembersPanel.vue'
+import AuditPanel from './AuditPanel.vue'
+
+const props = defineProps<{ factoryId: string; section: string; accountId: string }>()
+const emit = defineEmits<{ refreshSession: [] }>()
+const scope = ref<FactoryAccess>()
+const loading = ref(true)
+const problem = ref('')
+let read: AbortController | undefined
+
+async function load() {
+  read?.abort()
+  const controller = new AbortController()
+  read = controller
+  loading.value = true
+  problem.value = ''
+  try {
+    const data = await request<FactoryAccess>(factoryPath(props.factoryId) + '/workspace', { signal: controller.signal })
+    if (!controller.signal.aborted && data.factory.id === props.factoryId) scope.value = data
+    else if (!controller.signal.aborted) problem.value = '工厂数据与当前路径不一致，请重试。'
+  } catch (failure) {
+    if (controller.signal.aborted) return
+    if (failure instanceof ApiFailure && failure.status === 401) emit('refreshSession')
+    problem.value = errorMessage(failure)
+  } finally {
+    if (!controller.signal.aborted) loading.value = false
+  }
+}
+
+onMounted(load)
+onBeforeUnmount(() => read?.abort())
+</script>
+
+<template>
+  <main class="workspace">
+    <section v-if="loading" class="panel" role="status">正在加载工厂工作台…</section>
+    <section v-else-if="problem || !scope" class="panel stack">
+      <p class="error" role="alert">{{ problem }}</p>
+      <div class="actions">
+        <button @click="load">重试</button>
+        <button @click="emit('refreshSession')">刷新工厂列表</button>
+      </div>
+    </section>
+    <template v-else>
+      <div class="workspace-title">
+        <div>
+          <p class="eyebrow">{{ scope.factory.code }}</p>
+          <h1>{{ scope.factory.name }}</h1>
+        </div>
+        <span class="timezone">{{ scope.factory.timeZone }}</span>
+      </div>
+      <nav class="tabs" aria-label="工厂应用">
+        <RouterLink :to="{ name: 'factory', params: { factoryId, section: '' } }">工作台</RouterLink>
+        <RouterLink v-if="scope.allowedActions.includes('MANAGE_MEMBERS')"
+          :to="{ name: 'factory', params: { factoryId, section: 'members' } }">成员管理</RouterLink>
+        <RouterLink v-if="scope.allowedActions.includes('VIEW_AUDIT')"
+          :to="{ name: 'factory', params: { factoryId, section: 'audit' } }">授权审计</RouterLink>
+      </nav>
+      <MembersPanel v-if="section === 'members' && scope.allowedActions.includes('MANAGE_MEMBERS')"
+        :factory-id="factoryId" :account-id="accountId" @session-expired="emit('refreshSession')" />
+      <AuditPanel v-else-if="section === 'audit' && scope.allowedActions.includes('VIEW_AUDIT')"
+        :factory-id="factoryId" :time-zone="scope.factory.timeZone" @session-expired="emit('refreshSession')" />
+      <div v-else-if="section" class="panel" role="alert">当前账号没有此操作权限。</div>
+      <div v-else class="overview">
+        <section class="panel">
+          <h2>当前岗位</h2>
+          <ul v-if="scope.roles.length" class="role-list">
+            <li v-for="role in scope.roles" :key="role">{{ roleLabels[role] }}</li>
+          </ul>
+          <p v-else>暂无岗位。</p>
+        </section>
+        <section class="panel">
+          <h2>可用功能</h2>
+          <ul v-if="scope.allowedActions.length" class="module-list">
+            <li v-if="scope.allowedActions.includes('MANAGE_MEMBERS')">
+              <RouterLink :to="{ name: 'factory', params: { factoryId, section: 'members' } }">创建账号与管理成员授权 <span aria-hidden="true">→</span></RouterLink>
+            </li>
+            <li v-if="scope.allowedActions.includes('VIEW_AUDIT')">
+              <RouterLink :to="{ name: 'factory', params: { factoryId, section: 'audit' } }">查询本厂授权记录 <span aria-hidden="true">→</span></RouterLink>
+            </li>
+          </ul>
+          <p v-else>当前岗位暂无可办理功能。</p>
+        </section>
+      </div>
+    </template>
+  </main>
+</template>

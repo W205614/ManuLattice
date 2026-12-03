@@ -1,0 +1,9 @@
+services:
+  api:
+    image: "${MANULATTICE_API_IMAGE:?Set the verified API image reference}"
+  migrate:
+    image: "${MANULATTICE_API_IMAGE:?Set the verified API image reference}"
+  bootstrap:
+    image: "${MANULATTICE_API_IMAGE:?Set the verified API image reference}"
+  web:
+    image: "${MANULATTICE_WEB_IMAGE:?Set the verified Web image reference}"

@@ -1,0 +1,10 @@
+**
+!.mvn/
+!.mvn/**
+!mvnw
+!pom.xml
+!docker/
+!docker/HttpHealthProbe.java
+!src/
+!src/main/
+!src/main/**

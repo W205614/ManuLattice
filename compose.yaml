@@ -1,0 +1,116 @@
+name: manulattice
+services:
+  db:
+    image: postgres:18.7-trixie
+    environment:
+      POSTGRES_DB: manulattice
+      POSTGRES_USER: manulattice_ops
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_ops
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    secrets:
+      - db_ops
+    volumes:
+      - database:/var/lib/postgresql
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=$$(cat /run/secrets/db_ops) psql -X -w -h 127.0.0.1 -U manulattice_ops -d manulattice -Atqc 'SELECT 1'"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+  db-init:
+    image: postgres:18.7-trixie
+    entrypoint: ["/bin/sh", "/provision/db-init.sh"]
+    volumes:
+      - ./ops/db-init.sh:/provision/db-init.sh:ro
+      - ./ops/db-roles.sql:/provision/db-roles.sql:ro
+    secrets:
+      - db_ops
+      - db_migrate
+      - db_app
+    networks:
+      - data
+    depends_on:
+      db:
+        condition: service_healthy
+  migrate:
+    image: "${MANULATTICE_API_IMAGE:-manulattice-api:local}"
+    command: ["migrate"]
+    environment:
+      DB_USER: manulattice_migrate
+    secrets:
+      - source: db_migrate
+        target: spring.datasource.password
+    networks:
+      - data
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+  bootstrap:
+    profiles: ["tools"]
+    image: "${MANULATTICE_API_IMAGE:-manulattice-api:local}"
+    command: ["bootstrap"]
+    environment:
+      DB_USER: manulattice_migrate
+    secrets:
+      - source: db_migrate
+        target: spring.datasource.password
+      - source: bootstrap_password
+        target: bootstrap.password
+    networks:
+      - data
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  api:
+    image: "${MANULATTICE_API_IMAGE:-manulattice-api:local}"
+    environment:
+      SESSION_COOKIE_SECURE: "${MANULATTICE_COOKIE_SECURE:-false}"
+    secrets:
+      - source: db_app
+        target: spring.datasource.password
+    networks:
+      - data
+      - frontend
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "java", "-cp", "/opt/app", "HttpHealthProbe", "http://127.0.0.1:8080/internal/ready"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+      start_period: 15s
+  web:
+    image: "${MANULATTICE_WEB_IMAGE:-manulattice-web:local}"
+    ports:
+      - "127.0.0.1:${MANULATTICE_PORT:-8085}:8080"
+    networks:
+      - frontend
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+networks:
+  data:
+    internal: true
+  frontend:
+
+volumes:
+  database:
+
+secrets:
+  db_ops:
+    file: "${MANULATTICE_SECRET_DIR:-../manulattice-secrets}/db-ops"
+  db_migrate:
+    file: "${MANULATTICE_SECRET_DIR:-../manulattice-secrets}/db-migrate"
+  db_app:
+    file: "${MANULATTICE_SECRET_DIR:-../manulattice-secrets}/db-app"
+  bootstrap_password:
+    file: "${MANULATTICE_SECRET_DIR:-../manulattice-secrets}/bootstrap-password"

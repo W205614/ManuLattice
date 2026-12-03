@@ -1,0 +1,168 @@
+package io.manulattice.identity;
+
+import static io.manulattice.identity.IdentityTypes.*;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.OffsetDateTime;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.stereotype.Repository;
+
+@Repository
+class IdentityRepository {
+    private static final String MEMBER_SELECT = """
+            SELECT m.account_id, a.username, m.subject_type, m.supplier_id, m.active, m.version,
+                   ARRAY(SELECT r.role_code FROM membership_role r
+                         WHERE (r.factory_id, r.account_id) = (m.factory_id, m.account_id)
+                         ORDER BY r.role_code) AS roles
+            FROM factory_membership m JOIN account a ON a.id = m.account_id
+            """;
+    private static final RowMapper<Account> ACCOUNT = (row, index) -> new Account(
+            row.getObject("id", UUID.class), row.getString("username"), row.getString("password_hash"),
+            row.getBoolean("active"), SubjectType.valueOf(row.getString("subject_type")));
+    private static final RowMapper<Membership> MEMBER = (row, index) -> new Membership(
+            row.getObject("account_id", UUID.class), row.getString("username"),
+            SubjectType.valueOf(row.getString("subject_type")), row.getObject("supplier_id", UUID.class),
+            row.getBoolean("active"), row.getLong("version"), roles(row));
+    private final JdbcTemplate jdbc;
+
+    IdentityRepository(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    Optional<Account> findAccount(String username) {
+        return jdbc.query("SELECT * FROM account WHERE username = ?", ACCOUNT, username).stream().findFirst();
+    }
+
+    Optional<Account> findAccount(UUID id, boolean lock) {
+        String sql = "SELECT * FROM account WHERE id = ?";
+        if (lock) {
+            sql += " FOR SHARE";
+        }
+        return jdbc.query(sql, ACCOUNT, id).stream().findFirst();
+    }
+
+    void lockForEnrollment(UUID id) {
+        jdbc.queryForList("SELECT id FROM account WHERE id = ? FOR NO KEY UPDATE", UUID.class, id);
+    }
+
+    boolean insertAccount(Account account) {
+        return jdbc.update("""
+                INSERT INTO account(id, username, password_hash, subject_type) VALUES (?, ?, ?, ?)
+                ON CONFLICT (username) DO NOTHING
+                """, account.id(), account.username(), account.hash(), account.subjectType().name()) == 1;
+    }
+
+    List<FactoryAccess> factories(UUID accountId) {
+        return jdbc.query("""
+                SELECT f.*, ARRAY(SELECT r.role_code FROM membership_role r
+                                   WHERE (r.factory_id, r.account_id) = (m.factory_id, m.account_id)) AS roles
+                FROM factory_membership m JOIN factory f ON f.id = m.factory_id
+                WHERE m.account_id = ? AND m.active ORDER BY f.code
+                """, (row, index) -> access(factory(row), roles(row)), accountId);
+    }
+
+    Optional<FactoryAccess> factoryAccess(UUID factoryId, UUID accountId) {
+        return jdbc.query("""
+                SELECT f.*, ARRAY(SELECT r.role_code FROM membership_role r
+                                   WHERE (r.factory_id, r.account_id) = (m.factory_id, m.account_id)) AS roles
+                FROM factory_membership m JOIN factory f ON f.id = m.factory_id
+                WHERE f.id = ? AND m.account_id = ? AND m.active
+                """, (row, index) -> access(factory(row), roles(row)), factoryId, accountId).stream().findFirst();
+    }
+
+    void lockMember(UUID factoryId, UUID accountId, boolean change) {
+        String sql = "SELECT account_id FROM factory_membership WHERE factory_id = ? AND account_id = ?";
+        jdbc.queryForList(sql + (change ? " FOR UPDATE" : " FOR SHARE"), UUID.class, factoryId, accountId);
+    }
+
+    Optional<Membership> findMember(UUID factoryId, UUID accountId) {
+        return jdbc.query(MEMBER_SELECT + " WHERE m.factory_id = ? AND m.account_id = ?",
+                MEMBER, factoryId, accountId).stream().findFirst();
+    }
+
+    List<Membership> members(UUID factoryId, int offset, int size) {
+        return jdbc.query(MEMBER_SELECT + """
+                WHERE m.factory_id = ? ORDER BY a.username, m.account_id LIMIT ? OFFSET ?
+                """, MEMBER, factoryId, size, offset);
+    }
+
+    void insertMembership(UUID factoryId, Account account, UUID supplierId, Set<Role> roles) {
+        jdbc.update("""
+                INSERT INTO factory_membership(factory_id, account_id, subject_type, supplier_id)
+                VALUES (?, ?, ?, ?)
+                """, factoryId, account.id(), account.subjectType().name(), supplierId);
+        insertRoles(factoryId, account.id(), account.subjectType(), roles);
+    }
+
+    void changeMembership(UUID factoryId, Membership member, Set<Role> roles, boolean active) {
+        jdbc.update("""
+                UPDATE factory_membership SET active = ?, version = version + 1 WHERE factory_id = ? AND account_id = ?
+                """, active, factoryId, member.id());
+        jdbc.update("DELETE FROM membership_role WHERE factory_id = ? AND account_id = ?", factoryId, member.id());
+        if (active) {
+            insertRoles(factoryId, member.id(), member.subjectType(), roles);
+        }
+    }
+
+    private void insertRoles(UUID factoryId, UUID accountId, SubjectType subjectType, Set<Role> roles) {
+        for (Role role : roles) {
+            jdbc.update("""
+                    INSERT INTO membership_role(factory_id, account_id, subject_type, role_code) VALUES (?, ?, ?, ?)
+                    """, factoryId, accountId, subjectType.name(), role.name());
+        }
+    }
+
+    boolean supplierExists(UUID factoryId, UUID supplierId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT FROM supplier WHERE factory_id = ? AND id = ?)",
+                Boolean.class, factoryId, supplierId));
+    }
+
+    void audit(UUID factoryId, UUID actor, String action, UUID object, long version, UUID requestId, String summary) {
+        jdbc.update("""
+                INSERT INTO audit_event(id, factory_id, actor_id, action, object_id, object_version, request_id, summary)
+                VALUES (?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb))
+                """, UUID.randomUUID(), factoryId, actor, action, object, version, requestId, summary);
+    }
+
+    List<AuditEvent> auditEvents(UUID factoryId, int offset, int size) {
+        return jdbc.query("""
+                SELECT e.*, a.username FROM audit_event e JOIN account a ON a.id = e.actor_id
+                WHERE e.factory_id = ? ORDER BY e.occurred_at DESC, e.id DESC LIMIT ? OFFSET ?
+                """, (row, index) -> new AuditEvent(row.getObject("id", UUID.class),
+                row.getObject("actor_id", UUID.class), row.getString("username"), row.getString("action"),
+                row.getObject("object_id", UUID.class), row.getLong("object_version"),
+                row.getObject("occurred_at", OffsetDateTime.class), row.getObject("request_id", UUID.class),
+                row.getString("summary")), factoryId, size, offset);
+    }
+
+    static Factory factory(ResultSet row) throws SQLException {
+        return new Factory(row.getObject("id", UUID.class), row.getString("code"),
+                row.getString("name"), row.getString("time_zone"));
+    }
+
+    private static FactoryAccess access(Factory factory, Set<Role> roles) {
+        Set<String> actions = roles.contains(Role.IDENTITY_ADMIN) ? Set.of("MANAGE_MEMBERS", "VIEW_AUDIT") : Set.of();
+        return new FactoryAccess(factory, roles, actions);
+    }
+
+    private static Set<Role> roles(ResultSet row) throws SQLException {
+        var roles = EnumSet.noneOf(Role.class);
+        var array = row.getArray("roles");
+        try {
+            for (String name : (String[]) array.getArray()) {
+                roles.add(Role.valueOf(name));
+            }
+        } finally {
+            array.free();
+        }
+        return roles;
+    }
+}
