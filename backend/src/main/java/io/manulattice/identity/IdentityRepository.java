@@ -166,6 +166,14 @@ class IdentityRepository {
         if (roles.contains(Role.WAREHOUSE)) actions.addAll(Set.of("PRODUCTION_MATERIAL", "SHIPMENT"));
         if (roles.contains(Role.QUALITY_INSPECTOR)) actions.add("FQC_ENTRY");
         if (roles.contains(Role.QUALITY_APPROVER)) actions.add("FQC_APPROVAL");
+        if (roles.contains(Role.QUALITY_INSPECTOR)) actions.addAll(Set.of("QUALITY_ENTRY","CORRECTION_ENTRY"));
+        if (roles.contains(Role.QUALITY_APPROVER)) actions.addAll(Set.of("QUALITY_APPROVAL","CORRECTION_REVIEW"));
+        if (roles.contains(Role.SUPPLIER)) actions.add("CORRECTION_REPLY");
+        if (roles.contains(Role.MAINTENANCE)) actions.addAll(Set.of("MAINTENANCE_WRITE","MAINTENANCE_VIEW"));
+        if (roles.contains(Role.PLANNER)) actions.add("MAINTENANCE_VIEW");
+        if (roles.contains(Role.OPERATOR)) actions.addAll(Set.of("MAINTENANCE_VIEW","MAINTENANCE_REPORT","PRODUCTION_EXCEPTION"));
+        if (roles.contains(Role.WAREHOUSE)) actions.addAll(Set.of("MAINTENANCE_VIEW","MAINTENANCE_SPARES"));
+        if (roles.contains(Role.ANALYST)) actions.add("OPERATIONS_REPORT");
         if (roles.stream().anyMatch(Set.of(Role.PLANNER,Role.WAREHOUSE,Role.OPERATOR,
                 Role.QUALITY_INSPECTOR,Role.QUALITY_APPROVER,Role.INVESTIGATOR)::contains)) actions.add("TRACE");
         return new FactoryAccess(factory, roles, actions);

@@ -39,7 +39,7 @@ class ProductionSetup {
 
     enum Catalog {
         customers("customer"), operations("operation_definition"), devices("device"),
-        boms("bill_of_materials"), routes("process_route"), finalSpecs("final_spec");
+        boms("bill_of_materials"), routes("process_route"), finalSpecs("final_spec"), processSpecs("process_spec");
         final String table;
         Catalog(String table) { this.table = table; }
     }
@@ -49,12 +49,12 @@ class ProductionSetup {
         access.require(factory,actor,false,SALES,PLANNER,OPERATOR,WAREHOUSE,QUALITY_INSPECTOR,QUALITY_APPROVER,MAINTENANCE);
         String select = switch (kind) {
             case boms, routes -> "id, material_id AS \"materialId\",revision,version,state";
-            case finalSpecs -> "id, material_id AS \"materialId\",revision,version,state,criteria";
+            case finalSpecs,processSpecs -> "id, material_id AS \"materialId\",revision,version,state,criteria";
             case devices -> "id,code,name,enabled,version";
             default -> "id,code,name";
         };
         String order = switch (kind) {
-            case boms, routes, finalSpecs -> "material_id,revision DESC";
+            case boms, routes, finalSpecs, processSpecs -> "material_id,revision DESC";
             default -> "code";
         };
         return jdbc.queryForList("SELECT "+select+" FROM "+kind.table+" WHERE factory_id=? ORDER BY "+order+",id LIMIT ? OFFSET ?",
@@ -79,11 +79,10 @@ class ProductionSetup {
         if (target == null) {
             long revision = jdbc.queryForObject("SELECT coalesce(max(revision),0)+1 FROM "+kind.table+" WHERE factory_id=? AND material_id=?",
                     Long.class,factory,material);
-            if (kind == Catalog.finalSpecs) {
+            if (kind == Catalog.finalSpecs || kind == Catalog.processSpecs) {
                 validateCriteria(input.criteria());
-                jdbc.update("""
-                        INSERT INTO final_spec(factory_id,id,material_id,revision,criteria,state) VALUES (?,?,?,?,?,'DRAFT')
-                        """,factory,id,material,revision,input.criteria().trim());
+                jdbc.update("INSERT INTO "+kind.table+"(factory_id,id,material_id,revision,criteria,state) VALUES (?,?,?,?,?,'DRAFT')",
+                        factory,id,material,revision,input.criteria().trim());
             } else {
                 jdbc.update("INSERT INTO "+kind.table+"(factory_id,id,material_id,revision,state) VALUES (?,?,?,?,'DRAFT')",
                         factory,id,material,revision);
@@ -116,15 +115,19 @@ class ProductionSetup {
                 int position = 0;
                 for (var step : input.steps()) {
                     data.require("SELECT id FROM operation_definition WHERE factory_id=? AND id=?",factory,step.operationId());
+                    if(step.processSpecId()!=null) {
+                        data.require("SELECT id FROM process_spec WHERE factory_id=? AND id=? AND material_id=? AND state='PUBLISHED'",
+                                factory,step.processSpecId(),material);
+                    }
                     jdbc.update("""
-                            INSERT INTO route_operation(factory_id,route_id,position,operation_id,setup_minutes,unit_minutes)
-                            VALUES (?,?,?,?,?,?)
-                            """,factory,id,++position,step.operationId(),step.setupMinutes(),step.unitMinutes());
+                            INSERT INTO route_operation(factory_id,route_id,position,operation_id,setup_minutes,unit_minutes,process_spec_id)
+                            VALUES (?,?,?,?,?,?,?)
+                            """,factory,id,++position,step.operationId(),step.setupMinutes(),step.unitMinutes(),step.processSpecId());
                 }
             }
-            case finalSpecs -> {
+            case finalSpecs,processSpecs -> {
                 validateCriteria(input.criteria());
-                if (target != null) jdbc.update("UPDATE final_spec SET criteria=? WHERE factory_id=? AND id=?",input.criteria().trim(),factory,id);
+                if (target != null) jdbc.update("UPDATE "+kind.table+" SET criteria=? WHERE factory_id=? AND id=?",input.criteria().trim(),factory,id);
             }
             default -> throw new IllegalArgumentException("Unexpected production master");
         }
@@ -143,6 +146,13 @@ class ProductionSetup {
                 +" WHERE factory_id=? AND material_id=? AND state='PUBLISHED')",Boolean.class,factory,material))) {
             throw ApiException.conflict("VERSION_ALREADY_PUBLISHED","请先停用当前发布版本。");
         }
+        if(publish && kind==Catalog.routes && Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM route_operation o JOIN process_spec s
+                  ON (o.factory_id,o.process_spec_id)=(s.factory_id,s.id)
+                  WHERE o.factory_id=? AND o.route_id=? AND s.state<>'PUBLISHED')
+                """,Boolean.class,factory,id))) {
+            throw ApiException.conflict("PROCESS_SPEC_NOT_PUBLISHED","路线的过程检验规格须先发布。");
+        }
         String state = publish ? "PUBLISHED" : "DISABLED";
         jdbc.update("UPDATE "+kind.table+" SET state=?,version=version+1 WHERE factory_id=? AND id=?",state,factory,id);
         return commands.audit(scope,"PRODUCTION_VERSION_"+state,id,expected+1,request,Map.of("kind",kind.name()));
@@ -157,7 +167,8 @@ class ProductionSetup {
                     SELECT material_id AS "materialId",units::text FROM bom_component WHERE factory_id=? AND bom_id=? ORDER BY material_id
                     """,factory,id));
             case routes -> item.put("steps",jdbc.queryForList("""
-                    SELECT operation_id AS "operationId",setup_minutes AS "setupMinutes",unit_minutes AS "unitMinutes"
+                    SELECT operation_id AS "operationId",setup_minutes AS "setupMinutes",unit_minutes AS "unitMinutes",
+                        process_spec_id AS "processSpecId"
                     FROM route_operation WHERE factory_id=? AND route_id=? ORDER BY position
                     """,factory,id));
             case devices -> {
@@ -245,7 +256,8 @@ class ProductionSetup {
 
     record Named(@NotBlank @Pattern(regexp="[A-Z0-9][A-Z0-9_.-]{0,31}") String code,@NotBlank @Size(max=100) String name) {}
     record Component(@NotNull UUID materialId,@NotNull @Size(max=19) String units) {}
-    record RouteStep(@NotNull UUID operationId,@Min(0) @Max(1440) int setupMinutes,@Min(1) @Max(1440) int unitMinutes) {}
+    record RouteStep(@NotNull UUID operationId,@Min(0) @Max(1440) int setupMinutes,@Min(1) @Max(1440) int unitMinutes,
+                     UUID processSpecId) {}
     record SetupDocument(@NotNull UUID materialId,@Min(0) Long version,@Size(max=100) List<@NotNull @Valid Component> components,
                          @Size(max=20) List<@NotNull @Valid RouteStep> steps,@Size(max=2000) String criteria) {}
     record Shift(int weekday,LocalTime start,LocalTime end) {}

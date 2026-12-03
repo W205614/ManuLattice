@@ -170,8 +170,9 @@ class IdentityIntegrationTest {
         var supplier = new Browser();
         assertThat(supplier.login("supplier-user", MEMBER_PASSWORD).statusCode()).isEqualTo(204);
         var actions = body(supplier.get(factory(east) + "/workspace")).get("allowedActions");
-        assertThat(actions.size()).isEqualTo(1);
-        assertThat(actions.get(0).asString()).isEqualTo("SUPPLIER_ORDERS");
+        assertThat(actions.size()).isEqualTo(2);
+        assertThat(List.of(actions.get(0).asString(),actions.get(1).asString()))
+                .containsExactlyInAnyOrder("SUPPLIER_ORDERS","CORRECTION_REPLY");
         assertFailure(supplier.get(factory(east) + "/members"), 403, "ACTION_FORBIDDEN");
         assertFailure(supplier.get(factory(west) + "/workspace"), 404, "NOT_FOUND");
     }

@@ -18,15 +18,17 @@ import tools.jackson.databind.JsonNode;
 
 class ProductionIntegrationTest {
     private static String factory;
-    private static Browser buyer, purchaseApproval, warehouse, inspector, qualityApproval, sales, planner, operator;
+    private static Browser buyer, purchaseApproval, warehouse, inspector, qualityApproval, sales, planner, operator, maintainer, analyst;
+    private static Browser admin;
+    private static String zone;
 
     @BeforeAll
     static void prepare() throws Exception {
         IdentityIntegrationTest.start();
         int offset=12-OffsetDateTime.now(ZoneOffset.UTC).getHour();
-        String zone=offset==0?"UTC":"Etc/GMT"+(offset>0?"-":"+")+Math.abs(offset);
+        zone=offset==0?"UTC":"Etc/GMT"+(offset>0?"-":"+")+Math.abs(offset);
         factory="/api/v1/factories/"+bootstrapFixture("manufacture","生产样板厂",zone,"manufacture-admin");
-        var admin=loginFixture("manufacture-admin",true);
+        admin=loginFixture("manufacture-admin",true);
         buyer=worker(admin,"manufacturing-buyer","PURCHASER");
         purchaseApproval=worker(admin,"manufacturing-purchase-approval","PURCHASE_APPROVER");
         warehouse=worker(admin,"manufacturing-warehouse","WAREHOUSE");
@@ -35,6 +37,8 @@ class ProductionIntegrationTest {
         sales=worker(admin,"manufacturing-sales","SALES");
         planner=worker(admin,"manufacturing-planner","PLANNER");
         operator=worker(admin,"manufacturing-operator","OPERATOR");
+        maintainer=worker(admin,"manufacturing-maintainer","MAINTENANCE");
+        analyst=worker(admin,"manufacturing-analyst","ANALYST");
     }
 
     @AfterAll
@@ -44,6 +48,9 @@ class ProductionIntegrationTest {
 
     @Test
     void freezesDemandAndTracesTwoDeliveriesToActualMaterialAndEquipment() {
+        var day=LocalDate.now(java.time.ZoneId.of(zone));
+        var reportPath="/reports?from="+day+"&through="+day;
+        var before=details(analyst,reportPath).get("incoming");
         String raw=create(buyer,"/master/materials",Map.of("code","STEEL","name","钢坯","unit","件"));
         String product=create(buyer,"/master/materials",Map.of("code","BRACKET","name","支架","unit","件"));
         String depot=create(buyer,"/master/warehouses",Map.of("code","W-01","name","样板仓"));
@@ -138,6 +145,184 @@ class ProductionIntegrationTest {
         assertThat(held.get("sourceQuantity").asString()).isEqualTo("50");
         var isolatedTrace=details(warehouse,"/trace/lot/"+id(held)).get("nodes");
         assertThat(isolatedTrace.findValuesAsString("id")).containsExactly(id(held));
+        var after=details(analyst,reportPath).get("incoming");
+        assertThat(after.get("numerator").asLong()-before.get("numerator").asLong()).isEqualTo(100);
+        assertThat(after.get("denominator").asLong()-before.get("denominator").asLong()).isEqualTo(110);
+        assertFailure(warehouse.get(factory+reportPath),403,"ACTION_FORBIDDEN");
+    }
+
+    @Test
+    void suspendsWorkDuringDowntimeAndCarriesMixedEvidenceThroughIsolatedRework() {
+        String raw=create(buyer,"/master/materials",Map.of("code","QUALITY-RAW","name","隔离单原料","unit","件"));
+        String product=create(buyer,"/master/materials",Map.of("code","QUALITY-FG","name","返工成品","unit","件"));
+        String depot=create(buyer,"/master/warehouses",Map.of("code","QUALITY-W","name","质量仓"));
+        String location=create(buyer,"/master/locations",Map.of("code","QUALITY-L","name","质量库位","warehouseId",depot));
+        String supplier=create(buyer,"/master/suppliers",Map.of("code","QUALITY-S","name","质量供应商"));
+        String otherSupplier=create(buyer,"/master/suppliers",Map.of("code","QUALITY-OTHER","name","其他供应商"));
+        Browser vendor=supplierWorker("quality-vendor",supplier);
+        Browser otherVendor=supplierWorker("quality-vendor-other",otherSupplier);
+        String iqc=create(buyer,"/master/specs",Map.of("materialId",raw,"criteria","批次检查"));
+        command(buyer,"/master/specs/"+iqc+"/publish",Map.of("version",1));
+        String customer=create(sales,"/production/catalog/customers",Map.of("code","QUALITY-C","name","质量样板客户"));
+        String cut=create(planner,"/production/catalog/operations",Map.of("code","QUALITY-CUT","name","切割"));
+        String bend=create(planner,"/production/catalog/operations",Map.of("code","QUALITY-BEND","name","折弯"));
+        String cutter=device("QUALITY-CUTTER",cut),bender=device("QUALITY-BENDER",bend);
+        setup("boms",Map.of("materialId",product,"components",List.of(Map.of("materialId",raw,"units","1"))));
+        String spec=setup("processSpecs",Map.of("materialId",product,"criteria","切割试片合格"));
+        String route=setup("routes",Map.of("materialId",product,"steps",List.of(
+                Map.of("operationId",cut,"setupMinutes",0,"unitMinutes",1,"processSpecId",spec),stepDefinition(bend))));
+        setup("finalSpecs",Map.of("materialId",product,"criteria","成品整批终检"));
+        LocalDate day=LocalDate.now(java.time.ZoneId.of(zone));
+        String order=create(sales,"/sales-orders",Map.of("customerId",customer,"dueDate",day.plusDays(3).toString(),
+                "lines",List.of(Map.of("materialId",product,"quantity","6"))));
+        command(sales,"/sales-orders/"+order+"/confirm",Map.of("version",1));
+        String line=id(details(sales,"/sales-orders/"+order).get("lines").get(0));
+        String po=purchase(supplier,raw,line,"8");
+        String poLine=id(details(warehouse,"/purchase-orders/"+po).get("lines").get(0));
+        String firstReceipt=receive(po,poLine,location,2,"QUALITY-LOT-A","4");
+        incoming("QUALITY-LOT-A","4","0");
+        String secondReceipt=receive(po,poLine,location,3,"QUALITY-LOT-B","4");
+        incoming("QUALITY-LOT-B","3","1");
+        String rawA=rawLot("QUALITY-LOT-A"),rawB=rawLot("QUALITY-LOT-B");
+        var held=find(details(warehouse,"/trace/receipt/"+secondReceipt).get("nodes"),"state","ISOLATED");
+        String pending="/lot-quality/"+id(held)+"/dispositions";
+        String reinspection=command(inspector,pending,Map.of("kind","REINSPECT","reason","复测仍不合格","passed",false));
+        assertFailure(inspector.submit(factory+pending,Map.of("kind","RETURN_SUPPLIER","reason","重复占用"),UUID.randomUUID()),
+                409,"DISPOSITION_PENDING");
+        command(qualityApproval,pending+"/"+reinspection+"/approve",Map.of("version",1));
+        String returned=command(inspector,pending,Map.of("kind","RETURN_SUPPLIER","reason","复检后退供"));
+        command(qualityApproval,pending+"/"+returned+"/approve",Map.of("version",1));
+        var heldDetails=details(inspector,"/lot-quality/"+id(held)).get("dispositions");
+        assertThat(find(heldDetails,"id",returned).get("priorId").asString()).isEqualTo(reinspection);
+        assertThat(details(warehouse,"/purchase-orders/"+po).get("lines").get(0).get("received").asString()).isEqualTo("8");
+
+        String correction=command(inspector,"/supplier-corrections",Map.of("lotId",id(held),"title","样板纠正措施","problem","表面质量偏差"));
+        String correctionPath="/supplier-corrections/"+correction;
+        assertFailure(vendor.get(factory+correctionPath),404,"NOT_FOUND");
+        command(inspector,correctionPath+"/publish",Map.of("version",1));
+        assertFailure(otherVendor.get(factory+correctionPath),404,"NOT_FOUND");
+        assertThat(details(vendor,correctionPath).has("lotId")).isFalse();
+        command(vendor,correctionPath+"/submit",Map.of("version",2,"text","提交措施与成因"));
+        assertFailure(otherVendor.submit(factory+correctionPath+"/submit",Map.of("version",3,"text","他方不能提交"),UUID.randomUUID()),404,"NOT_FOUND");
+        command(qualityApproval,correctionPath+"/close",Map.of("version",3,"text","已验证退供","dispositionId",returned));
+        assertThat(details(vendor,correctionPath).get("state").asString()).isEqualTo("CLOSED");
+
+        String work=command(planner,"/sales-lines/"+line+"/work-order",Map.of("version",2,"routeId",route));
+        String run=execution(work,1,"6");
+        command(warehouse,"/executions/"+run+"/reservations",Map.of("lines",List.of(
+                Map.of("lotId",rawA,"locationId",location,"quantity","3"),Map.of("lotId",rawB,"locationId",location,"quantity","3"))));
+        var rawRecord=find(details(inspector,"/lot-quality?released=true"),"id",rawA);
+        command(inspector,"/lot-quality/"+rawA+"/isolate",Map.of("version",rawRecord.get("version").asLong(),"reason","异常排查"));
+        assertThat(run(run).get("reservations").findValuesAsString("remaining")).contains("0","3");
+        String rawReinspection=command(inspector,"/lot-quality/"+rawA+"/dispositions",Map.of("kind","REINSPECT","reason","整批复检合格","passed",true));
+        command(qualityApproval,"/lot-quality/"+rawA+"/dispositions/"+rawReinspection+"/approve",Map.of("version",1));
+        command(warehouse,"/executions/"+run+"/reservations",Map.of("lines",List.of(Map.of("lotId",rawA,"locationId",location,"quantity","3"))));
+        for(var reservation:run(run).get("reservations")) {
+            if(!reservation.get("remaining").asString().equals("0"))
+                command(warehouse,"/executions/"+run+"/reservations/"+id(reservation)+"/issue",Map.of("quantity","3"));
+        }
+        book(step(run,0),cutter,OffsetDateTime.now(ZoneOffset.UTC).minusSeconds(1),15);
+        String task=command(operator,"/maintenance",Map.of("kind","REPAIR","deviceId",cutter,"description","液压检测"));
+        var future=OffsetDateTime.now(ZoneOffset.UTC).plusMinutes(2);
+        assertFailure(maintainer.submit(factory+"/maintenance/"+task+"/downtime",
+                Map.of("start",future.toString(),"end",future.plusMinutes(2).toString()),UUID.randomUUID()),409,"DEVICE_BOOKING_OVERLAP");
+        String actual=command(maintainer,"/maintenance/"+task+"/downtime",Map.of());
+        var planned=step(run,0);
+        assertFailure(operator.submit(factory+"/production-steps/"+id(planned)+"/start",
+                Map.of("version",planned.get("version").asLong()),UUID.randomUUID()),409,"DEVICE_DOWNTIME");
+        assertThat(details(planner,"/maintenance/downtime/"+actual+"/impact").findValuesAsString("executionId")).contains(run);
+        command(maintainer,"/maintenance/downtime/"+actual+"/resume",Map.of("version",1));
+        start(run,0);
+        for(var issue:run(run).get("issues")) {
+            command(operator,"/executions/"+run+"/issues/"+id(issue)+"/consume",Map.of("version",1,"quantity","3"));
+        }
+        String actualDuringStep=command(maintainer,"/maintenance/"+task+"/downtime",Map.of());
+        var running=step(run,0);
+        assertFailure(operator.submit(factory+"/production-steps/"+id(running)+"/report",
+                Map.of("version",running.get("version").asLong(),"good","6","bad","0"),UUID.randomUUID()),409,"DEVICE_DOWNTIME");
+        command(maintainer,"/maintenance/downtime/"+actualDuringStep+"/resume",Map.of("version",1));
+        reportComplete(run,0,"6");
+        var finished=OffsetDateTime.parse(step(run,0).get("finishedAt").asString()).plus(1,ChronoUnit.MILLIS);
+        book(step(run,1),bender,finished,6);
+        var second=step(run,1);
+        assertFailure(operator.submit(factory+"/production-steps/"+id(second)+"/start",
+                Map.of("version",second.get("version").asLong()),UUID.randomUUID()),409,"PROCESS_INSPECTION_REQUIRED");
+        approveProcess(run,true);
+        start(run,1);
+        reportComplete(run,1,"6");
+        String original=finish(run,location);
+        approveFinished(run,false);
+        String rework=createRework(original);
+        command(planner,"/executions/"+rework+"/cancel",Map.of("version",1));
+        String retry=createRework(original);
+        var restored=OffsetDateTime.parse(find(details(maintainer,"/maintenance/"+task+"/downtime"),"id",actualDuringStep).get("end").asString());
+        book(step(retry,0),cutter,restored.plus(1,ChronoUnit.MILLIS),12);
+        start(retry,0);
+        reportComplete(retry,0,"6");
+        approveProcess(retry,true);
+        processSecond(retry,bender,"6");
+        String good=finish(retry,location);
+        approveFinished(retry,true);
+
+        var finalLot=find(details(inspector,"/lot-quality?released=true"),"id",good);
+        command(warehouse,"/sales-lines/"+line+"/shipments",shipment(2,good,location,"2"));
+        command(inspector,"/lot-quality/"+good+"/isolate",Map.of("version",finalLot.get("version").asLong(),"reason","发货后复查余量"));
+        assertThat(details(inspector,"/lot-quality/"+good).get("shipments").get(0).get("quantity").asString()).isEqualTo("2");
+        assertFailure(warehouse.submit(factory+"/sales-lines/"+line+"/shipments",shipment(3,good,location,"4"),UUID.randomUUID()),
+                409,"LOT_NOT_RELEASED");
+        String release=command(inspector,"/lot-quality/"+good+"/dispositions",Map.of("kind","REINSPECT","reason","余量复检通过","passed",true));
+        command(qualityApproval,"/lot-quality/"+good+"/dispositions/"+release+"/approve",Map.of("version",1));
+        String ship=command(warehouse,"/sales-lines/"+line+"/shipments",shipment(3,good,location,"4"));
+        var trace=details(inspector,"/trace/shipment/"+ship+"?forward=false").get("nodes");
+        assertThat(trace.findValuesAsString("id")).contains(good,retry,original,run,rawA,rawB,firstReceipt,secondReceipt).doesNotContain(rework);
+        assertThat(find(details(planner,"/work-orders?size=100"),"id",work).get("allocated").asString()).isEqualTo("6");
+
+        var dates="?from="+day+"&through="+day;
+        var report=details(analyst,"/reports"+dates);
+        assertThat(find(report.get("downtime"),"deviceCode","QUALITY-CUTTER").get("seconds").asDouble()).isPositive();
+        assertThat(details(analyst,"/reports/downtime"+dates).findValuesAsString("id")).contains(actual,actualDuringStep);
+        var materials=details(analyst,"/reports/cost"+dates);
+        assertThat(materials.findValuesAsString("executionId")).contains(run).doesNotContain(retry);
+
+        String rejectedOrder=create(sales,"/sales-orders",Map.of("customerId",customer,"dueDate",day.plusDays(3).toString(),
+                "lines",List.of(Map.of("materialId",product,"quantity","1"))));
+        command(sales,"/sales-orders/"+rejectedOrder+"/confirm",Map.of("version",1));
+        String rejectedLine=id(details(sales,"/sales-orders/"+rejectedOrder).get("lines").get(0));
+        String rejectedWork=command(planner,"/sales-lines/"+rejectedLine+"/work-order",Map.of("version",2,"routeId",route));
+        String rejected=execution(rejectedWork,1,"1");
+        reserveIssue(rejected,rawA,location,"1");
+        book(step(rejected,0),cutter,OffsetDateTime.now(ZoneOffset.UTC).minusSeconds(1),2);
+        start(rejected,0);
+        var rejectedIssue=run(rejected).get("issues").get(0);
+        command(operator,"/executions/"+rejected+"/issues/"+id(rejectedIssue)+"/consume",Map.of("version",1,"quantity","1"));
+        reportComplete(rejected,0,"1");
+        approveProcess(rejected,false);
+        String scrap=command(inspector,"/production/quality/exceptions",Map.of("executionId",rejected,"reason","过程检验整批不通过"));
+        command(qualityApproval,"/production/quality/exceptions/"+scrap+"/approve",Map.of("version",1));
+        assertThat(run(rejected).get("releasedQuota").asString()).isEqualTo("1");
+        assertThat(find(details(planner,"/work-orders?size=100"),"id",rejectedWork).get("allocated").asString()).isEqualTo("0");
+    }
+
+    private static Browser supplierWorker(String username,String supplier) {
+        var membership=new java.util.HashMap<>(internal(username,"SUPPLIER"));
+        membership.put("subjectType","SUPPLIER");
+        membership.put("supplierId",supplier);
+        admin.write("POST",factory+"/members",membership,201);
+        return loginFixture(username,false);
+    }
+
+    private static String createRework(String lot) {
+        String path="/lot-quality/"+lot;
+        String id=command(inspector,path+"/dispositions",Map.of("kind","REWORK","reason","整批返工"));
+        command(qualityApproval,path+"/dispositions/"+id+"/approve",Map.of("version",1));
+        return find(details(inspector,path).get("dispositions"),"id",id).get("newExecutionId").asString();
+    }
+
+    private static void approveProcess(String run,boolean passed) {
+        var report=find(details(inspector,"/production/quality"),"executionId",run);
+        String path="/production/quality/"+id(report);
+        command(inspector,path+"/submit",Map.of("version",1,"passed",passed,"evidence","已检查试片"));
+        command(qualityApproval,path+"/approve",Map.of("version",2));
     }
 
     @Test

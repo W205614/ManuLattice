@@ -60,12 +60,14 @@ class ProductionRuns {
         access.require(factory,actor,false,PLANNER,OPERATOR,WAREHOUSE,SALES,QUALITY_INSPECTOR,QUALITY_APPROVER);
         var row=data.require("""
                 SELECT e.id,e.number,e.state,e.version,e.target::text,e.produced::text,e.work_order_id AS "workId",
-                    w.bom_id AS "bomId",w.number AS "workNumber",l.id AS "finishedLotId",l.number AS "finishedLotNumber"
+                    e.released_quota::text AS "releasedQuota",w.bom_id AS "bomId",w.number AS "workNumber",
+                    l.id AS "finishedLotId",l.number AS "finishedLotNumber",r.id AS "reworkLotId",r.number AS "reworkLotNumber"
                 FROM execution_batch e JOIN work_order w ON (e.factory_id,e.work_order_id)=(w.factory_id,w.id)
                 LEFT JOIN stock_lot l ON (e.factory_id,e.id)=(l.factory_id,l.execution_id)
+                LEFT JOIN stock_lot r ON (e.factory_id,e.rework_lot_id)=(r.factory_id,r.id)
                 WHERE e.factory_id=? AND e.id=?
                 """,factory,id);
-        row.put("demand",sales.demand(factory,id(row,"bomId"),Long.parseLong((String)row.get("target")),id));
+        row.put("demand",row.get("reworkLotId")==null?sales.demand(factory,id(row,"bomId"),Long.parseLong((String)row.get("target")),id):List.of());
         row.put("steps",jdbc.queryForList("""
                 SELECT e.id,e.version,e.position,e.state,o.code AS "operationCode",o.name AS "operationName",
                     e.input::text,e.good::text,e.bad::text,e.started_at AS "startedAt",e.finished_at AS "finishedAt",
@@ -105,14 +107,7 @@ class ProductionRuns {
             sales.demand(factory,id(row,"bom_id"),amount,null);
             UUID run=UUID.randomUUID();
             jdbc.update("INSERT INTO execution_batch(factory_id,id,work_order_id,target) VALUES (?,?,?,?)",factory,run,work,amount);
-            for(var step:jdbc.queryForList("""
-                    SELECT position,operation_id,setup_minutes,unit_minutes FROM route_operation WHERE factory_id=? AND route_id=? ORDER BY position
-                    """,factory,id(row,"route_id"))) {
-                jdbc.update("""
-                        INSERT INTO execution_step(factory_id,id,execution_id,position,operation_id,setup_minutes,unit_minutes)
-                        VALUES (?,?,?,?,?,?,?)
-                        """,factory,UUID.randomUUID(),run,step.get("position"),step.get("operation_id"),step.get("setup_minutes"),step.get("unit_minutes"));
-            }
+            copySteps(factory,run,id(row,"route_id"));
             jdbc.update("UPDATE work_order SET allocated=allocated+?,version=version+1 WHERE factory_id=? AND id=?",amount,factory,work);
             return commands.audit(scope,"EXECUTION_CREATED",run,1,request,Map.of("workOrderId",work,"quantity",input.quantity()));
         });
@@ -128,6 +123,7 @@ class ProductionRuns {
             if(steps.stream().anyMatch(step->!"DONE".equals(step.get("state")))||hasOpenMaterial(factory,run)) {
                 throw ApiException.conflict("EXECUTION_NOT_SETTLED","请先完成工序、释放剩余预留并退清未耗物料。");
             }
+            for(var step:steps) requireQualityGate(factory,step);
             long output=number(steps.getLast(),"good");
             long loss=number(locked.run(),"target")-output;
             if(loss>0&&reason.isEmpty()) throw ApiException.invalid("请输入未产出数量的结算原因。");
@@ -169,9 +165,14 @@ class ProductionRuns {
                     """,factory,run);
             releaseReservations(factory,run);
             long target=number(locked.run(),"target");
+            UUID reworkLot=id(locked.run(),"rework_lot_id");
+            if(reworkLot!=null) {
+                var lot=stock.lockLot(factory,reworkLot);
+                stock.changeState(factory,lot,"ISOLATED",run);
+            }
             jdbc.update("UPDATE execution_batch SET state='CANCELLED',released_quota=?,version=version+1 WHERE factory_id=? AND id=?",
                     target,factory,run);
-            freeCapacity(factory,locked.workId(),target);
+            if(reworkLot==null) freeCapacity(factory,locked.workId(),target);
             return commands.audit(scope,"EXECUTION_CANCELLED",run,expected+1,request,Map.of());
         });
     }
@@ -206,17 +207,62 @@ class ProductionRuns {
         candidates.stream().map(row->id(row,"lot_id")).distinct().sorted().forEach(lot->stock.lockLot(factory,lot));
         for(var row:candidates) {
             UUID id=id(row,"id");
-            long amount=number(row,"amount");
+            long amount=number(data.require("""
+                    SELECT quantity-issued-released AS amount FROM stock_reservation WHERE factory_id=? AND id=? FOR UPDATE
+                    """,factory,id),"amount");
+            if(amount==0) continue;
             stock.post(factory,id(row,"lot_id"),id(row,"location_id"),run,id,"RESERVATION_RELEASE",0,-amount,null);
             jdbc.update("UPDATE stock_reservation SET released=released+? WHERE factory_id=? AND id=?",amount,factory,id);
         }
     }
 
-    private boolean hasOpenMaterial(UUID factory,UUID run) {
+    boolean hasOpenMaterial(UUID factory,UUID run) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS(SELECT 1 FROM material_issue WHERE factory_id=? AND execution_id=? AND issued>consumed+returned)
                     OR EXISTS(SELECT 1 FROM stock_reservation WHERE factory_id=? AND execution_id=? AND quantity>issued+released)
                 """,Boolean.class,factory,run,factory,run));
+    }
+
+    void copySteps(UUID factory,UUID run,UUID route) {
+        for(var step:jdbc.queryForList("""
+                SELECT position,operation_id,setup_minutes,unit_minutes,process_spec_id
+                FROM route_operation WHERE factory_id=? AND route_id=? ORDER BY position
+                """,factory,route)) {
+            jdbc.update("""
+                    INSERT INTO execution_step(factory_id,id,execution_id,position,operation_id,setup_minutes,unit_minutes,process_spec_id)
+                    VALUES (?,?,?,?,?,?,?,?)
+                    """,factory,UUID.randomUUID(),run,step.get("position"),step.get("operation_id"),
+                    step.get("setup_minutes"),step.get("unit_minutes"),step.get("process_spec_id"));
+        }
+    }
+
+    void requireQualityGate(UUID factory,Map<String,Object> step) {
+        if(step.get("process_spec_id")==null||number(step,"good")==0) return;
+        if(!Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM process_inspection WHERE factory_id=? AND step_id=? AND state='APPROVED' AND passed)
+                """,Boolean.class,factory,id(step,"id")))) {
+            throw ApiException.conflict("PROCESS_INSPECTION_REQUIRED","须先通过本道工序的过程检验。");
+        }
+    }
+
+    void consumeRework(UUID factory,UUID run,LockedRun locked) {
+        UUID parent=id(locked.run(),"rework_lot_id");
+        long amount=number(locked.run(),"target");
+        var lot=stock.lockLot(factory,parent);
+        if(!"REWORK_HELD".equals(lot.state())) throw ApiException.conflict("REWORK_LOT_UNAVAILABLE","返工原批当前不可用。");
+        var balances=jdbc.queryForList("""
+                SELECT location_id,on_hand FROM stock_balance WHERE factory_id=? AND lot_id=? AND on_hand>0
+                ORDER BY location_id FOR UPDATE
+                """,factory,parent);
+        if(balances.stream().mapToLong(row->number(row,"on_hand")).reduce(0,BusinessData::add)!=amount) {
+            throw ApiException.conflict("REWORK_LOT_UNAVAILABLE","返工原批的在库数量已变化。");
+        }
+        for(var row:balances) {
+            UUID location=id(row,"location_id");
+            stock.post(factory,parent,location,run,location,"REWORK_INPUT",-number(row,"on_hand"),0,null);
+        }
+        stock.changeState(factory,lot,"REWORK_CONSUMED",run);
+        jdbc.update("UPDATE execution_batch SET rework_consumed_at=statement_timestamp() WHERE factory_id=? AND id=?",factory,run);
     }
 
     record LockedRun(UUID workId,Map<String,Object> work,Map<String,Object> run) {}

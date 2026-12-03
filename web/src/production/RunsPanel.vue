@@ -19,7 +19,7 @@ interface Step extends Document {
 }
 interface Reservation {id:string;lotNumber:string;locationCode:string;quantity:string;issued:string;remaining:string}
 interface Issue {id:string;lotNumber:string;issued:string;consumed:string;returned:string;remaining:string;version:number}
-interface Run extends Document {target:string;produced:string;workId:string;finishedLotId?:string;finishedLotNumber?:string;
+interface Run extends Document {target:string;produced:string;workId:string;finishedLotId?:string;finishedLotNumber?:string;reworkLotId?:string;reworkLotNumber?:string;
   demand:{code:string;required:string;lineSide:string;reserved:string;shortage:string}[];steps:Step[];
   reservations:Reservation[];issues:Issue[]}
 interface LotChoice {lotId:string;lotNumber:string;locationId:string;locationCode:string;materialCode:string;available:string}
@@ -128,17 +128,22 @@ onMounted(()=>load(0,typeof route.query.work==='string'?route.query.work:undefin
     <section v-if="run" class="member-form stack" aria-label="执行批详情">
       <h3>{{ run.number }} · {{ states[run.state] }} · {{ run.target }} 件</h3>
       <RouterLink v-if="run.finishedLotId && props.actions.includes('TRACE')" :to="{name:'factory',params:{factoryId,section:'trace'},query:{type:'lot',id:run.finishedLotId}}">{{ run.finishedLotNumber }}</RouterLink>
-      <div class="table-scroll" tabindex="0" aria-label="齐套情况"><table><thead><tr><th>物料</th><th>冻结需求</th><th>线边</th><th>预留</th><th>缺料</th></tr></thead>
+      <p v-if="run.reworkLotId">返工投入原成品批
+        <RouterLink v-if="actions.includes('TRACE')" :to="{ name:'factory', params:{factoryId,section:'trace'}, query:{type:'lot',id:run.reworkLotId} }">{{ run.reworkLotNumber }}</RouterLink>
+        <span v-else>{{ run.reworkLotNumber }}</span> · {{ run.target }} 件
+      </p>
+      <div v-else class="table-scroll" tabindex="0" aria-label="齐套情况"><table><thead><tr><th>物料</th><th>冻结需求</th><th>线边</th><th>预留</th><th>缺料</th></tr></thead>
         <tbody><tr v-for="part in run.demand" :key="part.code"><th scope="row">{{ part.code }}</th>
           <td>{{ part.required }}</td><td>{{ part.lineSide }}</td><td>{{ part.reserved }}</td><td>{{ part.shortage }}</td></tr></tbody>
       </table></div>
       <div class="actions">
-        <button v-if="warehouse && ['PLANNED','RUNNING'].includes(run.state)" :disabled="pending" @click="open('reserve',run.id)">整组预留</button>
+        <button v-if="warehouse && !run.reworkLotId && ['PLANNED','RUNNING'].includes(run.state)" :disabled="pending" @click="open('reserve',run.id)">整组预留</button>
         <button v-if="warehouse && run.reservations.some(row=>row.remaining!=='0')" :disabled="pending"
           @click="direct('/executions/'+run.id+'/release-reservations')">释放未领预留</button>
         <button v-if="planner && run.state==='PLANNED'" :disabled="pending" @click="direct('/executions/'+run.id+'/cancel',run.version)">撤销执行批</button>
         <button v-if="operator && run.state==='RUNNING' && run.steps.every(step=>step.state==='DONE')" class="primary" :disabled="pending"
           @click="open('finish',run.id,run.version)">完工入待检</button>
+        <RouterLink v-if="operator && run.state==='RUNNING'" :to="{name:'factory',params:{factoryId,section:'quality'},query:{run:run.id}}">申请异常结算</RouterLink>
       </div>
       <div v-if="run.reservations.length" class="table-scroll" tabindex="0" aria-label="执行批预留">
         <table><thead><tr><th>预留批次</th><th>库位</th><th>余量</th><th>操作</th></tr></thead><tbody>

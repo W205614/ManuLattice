@@ -102,8 +102,9 @@ class IncomingInspectionService {
                 stock.decide(factory,lot,location,id,number(report,"released"),number(report,"isolated"));
             }
             jdbc.update("""
-                    UPDATE incoming_inspection SET state=?,version=version+1,decided_by=?,decision_reason=? WHERE factory_id=? AND id=?
-                    """, approve ? "APPROVED" : "DRAFT",actor,approve ? null : reason,factory,id);
+                    UPDATE incoming_inspection SET state=?,version=version+1,decided_by=?,decision_reason=?,
+                        approved_at=CASE WHEN ? THEN statement_timestamp() ELSE NULL END WHERE factory_id=? AND id=?
+                    """, approve ? "APPROVED" : "DRAFT",actor,approve ? null : reason,approve,factory,id);
             return commands.audit(scope, approve ? "IQC_APPROVED" : "IQC_RETURNED",id,input.version()+1,request,
                     Map.of("lotId",lot.id(),"reason",reason));
         });

@@ -87,6 +87,11 @@ class FinalInspectionService {
         return commands.once(scope,approve?"approve-finished-scrap":"request-finished-scrap",key,List.of(id,expected,comment),()->{
             var locked=lockInspection(factory,id); var report=locked.report();
             version(report,expected); state(report,approve?"SCRAP_PENDING":"APPROVED"); requireState(locked.lot(),"ISOLATED");
+            if(Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS(SELECT 1 FROM lot_disposition WHERE factory_id=? AND lot_id=? AND state='PENDING')
+                    """,Boolean.class,factory,locked.lot().id()))) {
+                throw ApiException.conflict("DISPOSITION_PENDING","该批已被另一项质量处置占用。");
+            }
             requireFullBalance(factory,locked);
             if(approve) {
                 otherActor(actor,report.get("scrap_requested_by"));

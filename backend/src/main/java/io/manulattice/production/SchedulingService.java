@@ -5,6 +5,7 @@ import static io.manulattice.operations.BusinessData.*;
 
 import io.manulattice.http.ApiException;
 import io.manulattice.identity.FactoryAuthorization;
+import io.manulattice.maintenance.DeviceAvailability;
 import io.manulattice.operations.BusinessCommands;
 import io.manulattice.operations.BusinessCommands.Receipt;
 import io.manulattice.operations.BusinessData;
@@ -33,11 +34,13 @@ class SchedulingService {
     private final ProductionRuns runs;
     private final ProductionSetup setup;
     private final MaterialFlow materials;
+    private final DeviceAvailability availability;
 
     SchedulingService(JdbcTemplate jdbc,BusinessData data,FactoryAuthorization access,BusinessCommands commands,
-                      ProductionRuns runs,ProductionSetup setup,MaterialFlow materials) {
+                      ProductionRuns runs,ProductionSetup setup,MaterialFlow materials,DeviceAvailability availability) {
         this.jdbc=jdbc; this.data=data; this.access=access; this.commands=commands;
         this.runs=runs; this.setup=setup; this.materials=materials;
+        this.availability=availability;
     }
 
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
@@ -60,7 +63,9 @@ class SchedulingService {
                 """,factory,id(source,"operation_id"));
         for(var device:devices) {
             UUID id=id(device,"id");
-            var windows=windows(factory,id,step);
+            var windows=new ArrayList<>(windows(factory,id,step));
+            availability.intervals(factory,id,now.plusDays(15)).forEach(interval->windows.add(new Window(interval.start(),interval.end())));
+            windows.sort(Comparator.comparing(Window::start));
             var shifts=shifts(factory,id);
             for(int day=0;day<14;day++) {
                 var local=date.plusDays(day);
@@ -116,6 +121,7 @@ class SchedulingService {
             if(windows(factory,device,step).stream().anyMatch(window->window.start().isBefore(end)&&window.end().isAfter(start))) {
                 throw ApiException.conflict("DEVICE_BOOKING_OVERLAP","设备预约时间重叠。");
             }
+            availability.requireBookable(factory,device,start,end);
             UUID id=UUID.randomUUID();
             if(existing!=null) jdbc.update("UPDATE device_booking SET active=false WHERE factory_id=? AND id=?",factory,id(existing,"id"));
             jdbc.update("INSERT INTO device_booking(factory_id,id,step_id,device_id,starts_at,ends_at) VALUES (?,?,?,?,?,?)",
@@ -150,6 +156,7 @@ class SchedulingService {
             UUID device=id(booking,"device_id");
             lockDevice(factory,device); requireEnabled(factory,device);
             var now=now();
+            availability.requireWorking(factory,device,now);
             if(now.isBefore(at(booking,"starts_at"))||!now.isBefore(at(booking,"ends_at"))) {
                 throw ApiException.conflict("BOOKING_WINDOW_CLOSED","当前时间不在有效设备预约区间。");
             }
@@ -160,14 +167,17 @@ class SchedulingService {
             long input;
             if(position==1) {
                 input=number(locked.run().run(),"target");
-                materials.requireReady(factory,locked.execution(),id(locked.run().work(),"bom_id"),input);
+                if(locked.run().run().get("rework_lot_id")==null) {
+                    materials.requireReady(factory,locked.execution(),id(locked.run().work(),"bom_id"),input);
+                } else runs.consumeRework(factory,locked.execution(),locked.run());
                 jdbc.update("UPDATE execution_batch SET state='RUNNING',version=version+1 WHERE factory_id=? AND id=?",factory,locked.execution());
                 jdbc.update("UPDATE work_order SET state='RUNNING',version=version+1 WHERE factory_id=? AND id=? AND state='RELEASED'",
                         factory,locked.run().workId());
             } else {
-                var previous=data.require("SELECT state,good FROM execution_step WHERE factory_id=? AND execution_id=? AND position=?",
+                var previous=data.require("SELECT id,state,good,process_spec_id FROM execution_step WHERE factory_id=? AND execution_id=? AND position=?",
                         factory,locked.execution(),position-1);
                 state(previous,"DONE");
+                runs.requireQualityGate(factory,previous);
                 input=number(previous,"good");
             }
             jdbc.update("""
@@ -186,9 +196,11 @@ class SchedulingService {
         return commands.once(scope,"report-production-step",key,List.of(step,input.version(),good,bad),()->{
             var locked=runs.lockStep(factory,step); state(locked.step(),"RUNNING"); version(locked.step(),input.version());
             lockDevice(factory,id(locked.step(),"actual_device_id"));
+            availability.requireWorking(factory,id(locked.step(),"actual_device_id"),now());
             long cumulative=add(add(number(locked.step(),"good"),good),add(number(locked.step(),"bad"),bad));
             if(cumulative>number(locked.step(),"input")) throw ApiException.conflict("REPORT_EXCEEDS_INPUT","报工数超过工序允许接收量。");
-            if(number(locked.step(),"position")==1&&cumulative>materials.supportedInput(factory,locked.execution(),id(locked.run().work(),"bom_id"))) {
+            if(number(locked.step(),"position")==1&&locked.run().run().get("rework_lot_id")==null
+                    &&cumulative>materials.supportedInput(factory,locked.execution(),id(locked.run().work(),"bom_id"))) {
                 throw ApiException.conflict("REPORT_EXCEEDS_CONSUMPTION","累计实耗不足以支撑此次报工。");
             }
             var report=UUID.randomUUID();
@@ -205,10 +217,16 @@ class SchedulingService {
         return commands.once(scope,"complete-production-step",key,List.of(step,expected,description),()->{
             var locked=runs.lockStep(factory,step); state(locked.step(),"RUNNING"); version(locked.step(),expected);
             lockDevice(factory,id(locked.step(),"actual_device_id"));
+            availability.requireWorking(factory,id(locked.step(),"actual_device_id"),now());
             long difference=number(locked.step(),"input")-number(locked.step(),"good")-number(locked.step(),"bad");
             if(difference>0&&description.isEmpty()) throw ApiException.invalid("请输入未加工或损失原因。");
             jdbc.update("UPDATE execution_step SET state='DONE',finished_at=statement_timestamp(),discrepancy_reason=?,version=version+1 WHERE factory_id=? AND id=?",
                     description.isEmpty()?null:description,factory,step);
+            long good=number(locked.step(),"good");
+            if(locked.step().get("process_spec_id")!=null&&good>0) {
+                jdbc.update("INSERT INTO process_inspection(factory_id,id,step_id,quantity) VALUES (?,?,?,?)",
+                        factory,UUID.randomUUID(),step,good);
+            }
             return commands.audit(scope,"STEP_COMPLETED",step,expected+1,request,Map.of("difference",Long.toString(difference),"reason",description));
         });
     }
@@ -249,7 +267,7 @@ class SchedulingService {
     }
 
     private void lockDevice(UUID factory,UUID device) {
-        data.require("SELECT id FROM device WHERE factory_id=? AND id=? FOR UPDATE",factory,device);
+        availability.lock(factory,device);
     }
 
     private void requireEnabled(UUID factory,UUID device) {
@@ -259,7 +277,7 @@ class SchedulingService {
     }
 
     private OffsetDateTime now() {
-        return jdbc.queryForObject("SELECT statement_timestamp()",(row,index)->row.getObject(1,OffsetDateTime.class));
+        return availability.now();
     }
 
     private static OffsetDateTime at(Map<String,Object> row,String key) {

@@ -35,7 +35,10 @@ export function useOperations(factoryId: string, expired: () => void, actor?: st
 
   async function submit(path: string, body: object = {}, method: 'POST' | 'PUT' = 'POST', idempotent = true) {
     if (pending.value) return
-    const intent = JSON.stringify([actor, factoryId, method, path, body])
+    const intentBody = body instanceof FormData
+      ? [...body.entries()].map(([name, value]) => [name, value instanceof File ? [value.name, value.size, value.lastModified] : value])
+      : body
+    const intent = JSON.stringify([actor, factoryId, method, path, intentBody])
     const key = idempotent ? pendingIntents.get(intent) ?? crypto.randomUUID() : undefined
     if (key) pendingIntents.set(intent, key)
     pending.value = true
@@ -70,6 +73,8 @@ export const states: Record<string, string> = {
   PENDING_INSPECTION: '待检', RELEASED: '已放行', ISOLATED: '已隔离', SPLIT: '已拆分', REVERSED: '已冲销', CANCELLED: '已取消',
   CONFIRMED: '已确认', SHIPPED: '已发完', PLANNED: '待执行', RUNNING: '执行中', DONE: '已完结',
   FINISHED: '已完工', SCRAP_PENDING: '待报废审批', SCRAPPED: '已报废',
+  RETURNED_TO_SUPPLIER: '已退供', REWORK_HELD: '已占用待返工', REWORK_CONSUMED: '已投入返工', ABORTED: '已异常结算',
+  AWAITING_SUPPLIER: '待供应商提交', AWAITING_REVIEW: '待质量复核', OPEN: '待领取', IN_PROGRESS: '进行中', COMPLETE: '已完成',
 }
 
 export interface CatalogEntry { id: string; code: string; name: string; unit?: string; warehouseId?: string }

@@ -38,19 +38,19 @@ class PlanningController {
         return setup.createNamed(factory,UUID.fromString(actor),kind,input,ApiError.requestId(request));
     }
 
-    @PostMapping("/production/catalog/{kind:boms|routes|finalSpecs}")
+    @PostMapping("/production/catalog/{kind:boms|routes|finalSpecs|processSpecs}")
     Object createDocument(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,
                           @PathVariable ProductionSetup.Catalog kind,@Valid @RequestBody ProductionSetup.SetupDocument input,HttpServletRequest request) {
         return setup.saveDocument(factory,UUID.fromString(actor),kind,null,input,ApiError.requestId(request));
     }
 
-    @PutMapping("/production/catalog/{kind:boms|routes|finalSpecs}/{id}")
+    @PutMapping("/production/catalog/{kind:boms|routes|finalSpecs|processSpecs}/{id}")
     Object editDocument(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,@PathVariable UUID id,
                         @PathVariable ProductionSetup.Catalog kind,@Valid @RequestBody ProductionSetup.SetupDocument input,HttpServletRequest request) {
         return setup.saveDocument(factory,UUID.fromString(actor),kind,id,input,ApiError.requestId(request));
     }
 
-    @PostMapping("/production/catalog/{kind:boms|routes|finalSpecs}/{id}/{action:publish|disable}")
+    @PostMapping("/production/catalog/{kind:boms|routes|finalSpecs|processSpecs}/{id}/{action:publish|disable}")
     Object transition(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,@PathVariable UUID id,
                       @PathVariable ProductionSetup.Catalog kind,@PathVariable String action,@Valid @RequestBody Decision input,HttpServletRequest request) {
         return setup.transition(factory,UUID.fromString(actor),kind,id,action.equals("publish"),input.version(),ApiError.requestId(request));

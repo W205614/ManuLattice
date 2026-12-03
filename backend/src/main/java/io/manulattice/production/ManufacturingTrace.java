@@ -41,6 +41,8 @@ class ManufacturingTrace {
                         WHERE l.parent_id IS NULL
                     UNION SELECT 'lot',l.parent_id,'lot',l.id FROM stock_lot l JOIN scope USING(factory_id) WHERE l.parent_id IS NOT NULL
                     UNION SELECT 'lot',u.lot_id,'execution',u.execution_id FROM material_usage u JOIN scope USING(factory_id)
+                    UNION SELECT 'lot',e.rework_lot_id,'execution',e.id FROM execution_batch e JOIN scope USING(factory_id)
+                        WHERE e.rework_consumed_at IS NOT NULL
                     UNION SELECT 'execution',l.execution_id,'lot',l.id FROM stock_lot l JOIN scope USING(factory_id) WHERE l.execution_id IS NOT NULL
                     UNION SELECT 'lot',l.lot_id,'shipmentLine',l.id FROM shipment_line l JOIN scope USING(factory_id)
                     UNION SELECT 'shipmentLine',l.id,'shipment',l.shipment_id FROM shipment_line l JOIN scope USING(factory_id)
@@ -99,10 +101,15 @@ class ManufacturingTrace {
                 WHERE s.factory_id=? AND s.execution_id=? ORDER BY s.position
                 """,factory,node.get("id")));
         node.put("inputs",jdbc.queryForList("""
+                WITH used AS (
+                    SELECT factory_id,execution_id,lot_id,quantity FROM material_usage WHERE factory_id=? AND execution_id=?
+                    UNION ALL SELECT factory_id,id,rework_lot_id,target FROM execution_batch
+                    WHERE factory_id=? AND id=? AND rework_consumed_at IS NOT NULL
+                )
                 SELECT u.lot_id AS "lotId",l.number,sum(u.quantity)::text AS quantity,m.code AS "materialCode",m.unit
-                FROM material_usage u JOIN stock_lot l ON (u.factory_id,u.lot_id)=(l.factory_id,l.id)
+                FROM used u JOIN stock_lot l ON (u.factory_id,u.lot_id)=(l.factory_id,l.id)
                 JOIN material m ON (l.factory_id,l.material_id)=(m.factory_id,m.id)
-                WHERE u.factory_id=? AND u.execution_id=? GROUP BY u.lot_id,l.number,m.code,m.unit ORDER BY l.number
-                """,factory,node.get("id")));
+                GROUP BY u.lot_id,l.number,m.code,m.unit ORDER BY l.number
+                """,factory,node.get("id"),factory,node.get("id")));
     }
 }

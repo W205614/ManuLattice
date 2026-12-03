@@ -175,6 +175,9 @@ class MaterialFlow {
     }
 
     private static void requireOpen(ProductionRuns.LockedRun run) {
+        if(run.run().get("rework_lot_id")!=null) {
+            throw ApiException.conflict("REWORK_EXTRA_MATERIAL_FORBIDDEN","返工仅使用批准的原成品批，不能追加投入。");
+        }
         if(!List.of("PLANNED","RUNNING").contains(run.run().get("state"))) {
             throw ApiException.conflict("EXECUTION_NOT_OPEN","执行批当前不可操作线边物料。");
         }

@@ -24,7 +24,7 @@ export async function write<T>(path: string, method: 'POST' | 'PUT', data?: obje
   const headers = new Headers({ [headerName]: token })
   if (key) headers.set('Idempotency-Key', key)
   let body: BodyInit | undefined
-  if (data instanceof URLSearchParams) {
+  if (data instanceof URLSearchParams || data instanceof FormData) {
     body = data
   } else if (data !== undefined) {
     headers.set('Content-Type', 'application/json')

@@ -7,7 +7,7 @@ import type { CatalogEntry } from '../operations/useOperations'
 const props = defineProps<{ factoryId: string; actions: Action[] }>()
 const emit = defineEmits<{ sessionExpired: [] }>()
 const { read, submit, loading, pending, problem, result } = useOperations(props.factoryId, () => emit('sessionExpired'))
-const labels = { customers: '客户', operations: '工序', boms: 'BOM', routes: '工艺路线', devices: '设备与班次', finalSpecs: '终检规格' }
+const labels = { customers: '客户', operations: '工序', boms: 'BOM', routes: '工艺路线', devices: '设备与班次', finalSpecs: '终检规格', processSpecs: '过程检验规格' }
 type Kind = keyof typeof labels
 const tabs = computed(() => props.actions.includes('PRODUCTION_SETUP')
   ? (Object.keys(labels) as Kind[]).filter(kind => kind !== 'customers' || props.actions.includes('SALES_SETUP'))
@@ -15,7 +15,7 @@ const tabs = computed(() => props.actions.includes('PRODUCTION_SETUP')
 const kind = ref<Kind>(tabs.value[0] ?? 'customers')
 const path = '/production/catalog/'
 interface ComponentRow { materialId: string; units: string }
-interface StepRow { operationId: string; setupMinutes: number; unitMinutes: number }
+interface StepRow { operationId: string; setupMinutes: number; unitMinutes: number; processSpecId?: string | null }
 interface ShiftRow { weekday: number; start: string; end: string }
 interface Entry extends CatalogEntry {
   materialId?: string; material_id?: string; revision?: number; state?: string; version?: number;
@@ -24,11 +24,12 @@ interface Entry extends CatalogEntry {
 const entries = ref<Entry[]>([])
 const materials = ref<CatalogEntry[]>([])
 const operations = ref<CatalogEntry[]>([])
+const processSpecs = ref<Entry[]>([])
 const item = ref<Entry>()
 const page = ref(0)
 const form = reactive({ code: '', name: '', materialId: '', criteria: '', enabled: true,
   components: [] as ComponentRow[], steps: [] as StepRow[], capabilities: [] as string[], shifts: [] as ShiftRow[] })
-const versioned = computed(() => ['boms', 'routes', 'finalSpecs'].includes(kind.value))
+const versioned = computed(() => ['boms', 'routes', 'finalSpecs', 'processSpecs'].includes(kind.value))
 
 function reset(record?: Entry) {
   item.value = record
@@ -45,9 +46,10 @@ async function load(next = page.value) {
     get<Entry[]>(path + current + '?size=21&offset=' + next * 20),
     versioned.value ? get<CatalogEntry[]>('/master/materials?size=100') : [],
     current === 'routes' || current === 'devices' ? get<CatalogEntry[]>(path + 'operations?size=100') : [],
+    current === 'routes' ? get<Entry[]>(path + 'processSpecs?size=100') : [],
   ]))
   if (loaded) {
-    [entries.value, materials.value, operations.value] = loaded
+    [entries.value, materials.value, operations.value, processSpecs.value] = loaded
     page.value = next
   }
 }
@@ -68,7 +70,7 @@ async function save() {
   let body: object
   if (versioned.value) {
     const details = kind.value === 'boms' ? { components: form.components }
-      : kind.value === 'routes' ? { steps: form.steps } : { criteria: form.criteria }
+      : kind.value === 'routes' ? { steps: form.steps.map(step => ({ ...step, processSpecId: step.processSpecId || null })) } : { criteria: form.criteria }
     body = { materialId: form.materialId, version: item.value?.version ?? 0, ...details }
   } else if (kind.value === 'devices') {
     body = { code: form.code, name: form.name, enabled: form.enabled, capabilities: form.capabilities, shifts: form.shifts,
@@ -109,7 +111,7 @@ onMounted(() => { reset(); void load() })
           <label>编码<input v-model.trim="form.code" required :readonly="!!item" maxlength="32"></label>
           <label>名称<input v-model.trim="form.name" required maxlength="100"></label>
         </template>
-        <label v-if="kind === 'finalSpecs'">终检要求<textarea v-model.trim="form.criteria" required maxlength="2000"></textarea></label>
+        <label v-if="kind === 'finalSpecs' || kind === 'processSpecs'">{{ kind === 'finalSpecs' ? '终检要求' : '过程检验要求' }}<textarea v-model.trim="form.criteria" required maxlength="2000"></textarea></label>
       </fieldset>
       <template v-if="kind === 'boms'">
         <fieldset v-for="(part, index) in form.components" :key="index" :disabled="pending" class="form-fields">
@@ -128,6 +130,11 @@ onMounted(() => { reset(); void load() })
           </select></label>
           <label>准备分钟<input v-model.number="step.setupMinutes" type="number" min="0" max="1440" required></label>
           <label>单位分钟<input v-model.number="step.unitMinutes" type="number" min="1" max="1440" required></label>
+          <label>过程检验规格<select v-model="step.processSpecId">
+            <option :value="null">无需过程检验</option>
+            <option v-for="spec in processSpecs.filter(row => row.materialId === form.materialId && (row.state === 'PUBLISHED' || row.id === step.processSpecId))"
+              :key="spec.id" :value="spec.id">版本 {{ spec.revision }} · {{ spec.criteria }}</option>
+          </select></label>
           <button v-if="form.steps.length > 1" type="button" @click="form.steps.splice(index, 1)">移除工序</button>
         </fieldset>
         <div><button type="button" :disabled="pending" @click="form.steps.push({ operationId: '', setupMinutes: 0, unitMinutes: 1 })">添加工序</button></div>
