@@ -46,5 +46,5 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - run: docker build -t manulattice-agent:ci agent
+      - run: docker build --build-context project_legal=. -t manulattice-agent:ci agent
       - run: docker run --rm --mount "type=bind,source=$PWD/agent/tests,target=/opt/tests,readonly" manulattice-agent:ci python -m unittest discover -s /opt/tests

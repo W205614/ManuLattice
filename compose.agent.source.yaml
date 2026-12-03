@@ -2,3 +2,5 @@ services:
   agent:
     build:
       context: ./agent
+      additional_contexts:
+        project_legal: .

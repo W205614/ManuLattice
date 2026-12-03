@@ -42,7 +42,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             "choices": [{"finish_reason": "stop", "message": {"content": json.dumps({
                 "factIds": ["delivery-state"], "questions": [], "suggestions": [{
                     "text": "核对待发数量",
-                    "references": [{"sourceId": "source", "excerpt": "待发 40 件"}],
+                    "referenceIds": ["E1"],
                 }],
             })}}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 15},
@@ -53,13 +53,18 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "COMPLETED")
         self.assertEqual(response.json()["usage"], {"inputTokens": 10, "outputTokens": 15})
+        self.assertEqual(response.json()["decision"]["suggestions"][0]["references"],
+                         [{"sourceId": "source", "excerpt": USER_FACT}])
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(str(self.calls[0].url), module.app.state.endpoint)
         request = json.loads(self.calls[0].content)
         self.assertNotIn(TOKEN, self.calls[0].content.decode())
         self.assertNotIn("tools", request)
         self.assertFalse(request["store"])
-        self.assertEqual(json.loads(request["messages"][1]["content"]), self.input)
+        supplied = json.loads(request["messages"][1]["content"])
+        self.assertEqual(supplied.pop("references")["E1"], {"sourceId": "source", "excerpt": USER_FACT})
+        self.assertEqual(supplied, self.input)
+        self.assertTrue(request["response_format"]["json_schema"]["strict"])
 
     async def test_invalid_envelopes_do_not_reach_the_model(self):
         self.assertEqual((await self.client.post("/investigate", json=self.input)).status_code, 401)

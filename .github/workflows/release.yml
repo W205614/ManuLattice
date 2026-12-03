@@ -1,0 +1,98 @@
+name: Publish ManuLattice OCI release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  publish:
+    if: github.repository == 'W205614/ManuLattice'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.19.0'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build release candidates
+        run: |
+          set -euo pipefail
+          mkdir -p .local/release
+          for component in api web agent; do
+            context=$component
+            if [[ "$component" == api ]]; then context=backend; fi
+            ref="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/manulattice-${component}:${GITHUB_REF_NAME}"
+            docker build --pull --platform linux/amd64 --build-context project_legal=. \
+              --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+              --label "org.opencontainers.image.version=${GITHUB_REF_NAME}" \
+              -t "$ref" "$context"
+            docker image inspect "$ref" --format '{{json .RootFS.Layers}} {{.Id}} {{.Os}}/{{.Architecture}}' \
+              >> .local/release/candidate-identities.txt
+            printf 'MANULATTICE_%s_IMAGE=%s\n' "${component^^}" "$ref" >> "$GITHUB_ENV"
+          done
+      - name: Validate exact candidate images
+        run: |
+          set -euo pipefail
+          npm --prefix web ci
+          (cd web && npx playwright install --with-deps chromium)
+          node ops/verify-source.mjs --images --agent-stub
+          (cd web && npm audit --omit=dev --audit-level=low --registry=https://registry.npmjs.org)
+          (cd web && npm sbom --omit=dev --package-lock-only --sbom-format=spdx > ../.local/release/web-npm.spdx.json)
+      - name: Scan images and generate SBOMs
+        env:
+          SCANNER: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+        run: |
+          set -euo pipefail
+          scan() {
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+              -v manulattice-release-trivy:/root/.cache/ -v "$PWD/.local/release:/reports" \
+              "$SCANNER" "$@"
+          }
+          archive=$(docker create "$MANULATTICE_API_IMAGE")
+          docker cp "$archive:/opt/app/manulattice.jar" .local/release/manulattice.jar
+          docker rm "$archive"
+          (cd backend && sh ./mvnw -B -ntp dependency:list -DincludeScope=runtime -DoutputFile=target/release-dependencies.txt)
+          python3 ops/maven-sbom.py .local/release/manulattice.jar backend/target/release-dependencies.txt .local/release/api-maven.cdx.json
+          unzip -qq .local/release/manulattice.jar -d .local/release/api-archive
+          scan fs --offline-scan --no-progress --scanners secret --exit-code 1 --format json -o /reports/api-archive-scan.json /reports/api-archive
+          scan image --no-progress --image-src docker --skip-files '**/*.jar' --pkg-types os --scanners vuln,secret \
+            --exit-code 1 --format json -o /reports/api-os-scan.json "$MANULATTICE_API_IMAGE"
+          scan image --no-progress --image-src docker --skip-files '**/*.jar' --format spdx-json -o /reports/api-os.spdx.json "$MANULATTICE_API_IMAGE"
+          scan sbom --no-progress --scanners vuln --exit-code 1 --format json -o /reports/api-maven-scan.json /reports/api-maven.cdx.json
+          for component in web agent; do
+            variable="MANULATTICE_${component^^}_IMAGE"
+            ref="${!variable}"
+            scan image --no-progress --image-src docker --scanners vuln,secret --exit-code 1 --format json -o "/reports/${component}-scan.json" "$ref"
+            scan image --no-progress --image-src docker --format spdx-json -o "/reports/${component}.spdx.json" "$ref"
+          done
+      - name: Push verified images and create the release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          {
+            printf 'ManuLattice %s\n\nSource commit %s. Built for Linux amd64.\n\n' "$GITHUB_REF_NAME" "$GITHUB_SHA"
+            for ref in "$MANULATTICE_API_IMAGE" "$MANULATTICE_WEB_IMAGE" "$MANULATTICE_AGENT_IMAGE"; do
+              docker push "$ref" >&2
+              digest=$(docker image inspect "$ref" --format '{{index .RepoDigests 0}}')
+              printf -- '- `%s`\n' "$digest"
+            done
+            printf '\nSee the included software bills of materials and notices.\n'
+          } > .local/release/notes.md
+          cp LICENSE THIRD_PARTY.md .local/release/
+          (cd .local/release && sha256sum -- *.spdx.json *.cdx.json LICENSE THIRD_PARTY.md candidate-identities.txt > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "ManuLattice $GITHUB_REF_NAME" \
+            --notes-file .local/release/notes.md .local/release/*.spdx.json .local/release/*.cdx.json .local/release/LICENSE \
+            .local/release/THIRD_PARTY.md .local/release/candidate-identities.txt .local/release/SHA256SUMS

@@ -1,4 +1,4 @@
-FROM eclipse-temurin:21.0.13.1_2-jdk-noble AS build
+FROM eclipse-temurin:21.0.13.1_2-jdk-noble@sha256:a6f73619f3c753f282c0c407c5b9b97ca0885745153883fe9aa3aa1c0ee5b22b AS build
 WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends unzip \
     && rm -rf /var/lib/apt/lists/*
@@ -9,9 +9,14 @@ COPY docker/HttpHealthProbe.java ./
 RUN --mount=type=cache,target=/root/.m2 sh ./mvnw -B -ntp -DskipTests package \
     && javac HttpHealthProbe.java
 
-FROM eclipse-temurin:21.0.13.1_2-jre-noble
+FROM eclipse-temurin:21-jre-alpine@sha256:5d7689f47d670aca766b9503a70bccc2d73b4eb9221ae8f714ae958313c4ce70
+RUN release="$(cut -d. -f1,2 /etc/alpine-release)" \
+    && apk --repositories-file /dev/null --repository "https://dl-3.alpinelinux.org/alpine/v${release}/main" upgrade --no-cache
 WORKDIR /opt/app
 COPY --from=build /build/target/manulattice.jar /build/HttpHealthProbe.class ./
+COPY --from=project_legal /LICENSE /THIRD_PARTY.md /usr/share/licenses/manulattice/
+LABEL org.opencontainers.image.source="https://github.com/W205614/ManuLattice" \
+      org.opencontainers.image.licenses="MIT"
 USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "/opt/app/manulattice.jar"]

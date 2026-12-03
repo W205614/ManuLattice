@@ -1,9 +1,18 @@
-FROM python:3.13.12-slim-trixie@sha256:f1927c75e81efd1e091dbd64b6c0ecaa5630b38635a3d1c04034ac636e1f94c8
+FROM python:3.13-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e AS build
 WORKDIR /opt/agent
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY requirements.txt .
-RUN pip install --no-cache-dir --disable-pip-version-check -r requirements.txt
+RUN pip install --no-cache-dir --disable-pip-version-check --target /opt/requirements -r requirements.txt
+
+FROM python:3.13-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+RUN sed -i 's#https://dl-cdn.alpinelinux.org/#https://dl-3.alpinelinux.org/#g' /etc/apk/repositories \
+    && apk upgrade --no-cache && python -m pip uninstall --yes pip
+WORKDIR /opt/agent
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/opt/requirements
+COPY --from=build /opt/requirements /opt/requirements
 COPY app.py .
+COPY --from=project_legal /LICENSE /THIRD_PARTY.md /usr/share/licenses/manulattice/
+LABEL org.opencontainers.image.source="https://github.com/W205614/ManuLattice" \
+      org.opencontainers.image.licenses="MIT"
 USER 10002:10002
 EXPOSE 8090
 CMD ["python","-m","uvicorn","app:app","--host","0.0.0.0","--port","8090","--no-access-log"]

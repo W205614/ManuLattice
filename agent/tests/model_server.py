@@ -9,14 +9,11 @@ class Fixture(BaseHTTPRequestHandler):
             return
         call = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         package = json.loads(call["messages"][1]["content"])
-        source = package["evidence"][0]
         decision = {
             "factIds": [item["id"] for item in package["facts"]],
             "questions": [],
             "suggestions": [
-                {"text": "打开业务记录核对当前状态", "references": [
-                    {"sourceId": source["sourceId"], "excerpt": source["excerpt"][:20]}
-                ]}
+                {"text": "打开业务记录核对当前状态", "referenceIds": ["E1"]}
             ],
         }
         body = json.dumps({

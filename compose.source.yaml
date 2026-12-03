@@ -2,6 +2,10 @@ services:
   api:
     build:
       context: ./backend
+      additional_contexts:
+        project_legal: .
   web:
     build:
       context: ./web
+      additional_contexts:
+        project_legal: .

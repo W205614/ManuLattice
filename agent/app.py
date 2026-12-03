@@ -19,9 +19,7 @@ SYSTEM = (
     "不能执行动作，不能改变事实。factIds 选择 Java 提供的事实 ID，始终选择 lot-status、impact、impact-incomplete、"
     "delivery-state、authorized-attachments 中存在的条目，并选择与发货、缺料、实际停机相关的所有已提供事实。"
     "questions 只放需要人核实的问题，suggestions 只放建议的人工下一步，尽量各不超过两项。"
-    "每项按证据原文复制一小段 excerpt 并给出确切 sourceId。没有引用时省略该项。潜在风险不能描述成已延期。"
-    "只返回 JSON 对象 {factIds:[字符串], questions:[{text:字符串,references:[{sourceId:字符串,excerpt:字符串}]}],"
-    "suggestions:[{text:字符串,references:[{sourceId:字符串,excerpt:字符串}]}]}。"
+    "每项使用提供的 referenceIds 引用证据。没有引用时省略该项。潜在风险不能描述成已延期。"
 )
 
 
@@ -48,14 +46,9 @@ class Input(Contract):
     facts: list[Fact] = Field(max_length=30)
 
 
-class Reference(Contract):
-    sourceId: str = Field(min_length=1, max_length=160)
-    excerpt: str = Field(min_length=1, max_length=160)
-
-
 class Observation(Contract):
     text: str = Field(min_length=1, max_length=320)
-    references: list[Reference] = Field(min_length=1, max_length=3)
+    referenceIds: list[str] = Field(min_length=1, max_length=3)
 
 
 class Decision(Contract):
@@ -129,13 +122,39 @@ async def investigate(request: Request) -> dict:
 
 
 async def review(client: httpx.AsyncClient, endpoint: str, model: str, package: Input) -> dict:
+    references = {
+        f"E{index}": {"sourceId": evidence.sourceId, "excerpt": evidence.excerpt[:120]}
+        for index, evidence in enumerate(package.evidence, 1)
+        if evidence.excerpt.strip()
+    }
+    if not references:
+        return {"status": "INSUFFICIENT_EVIDENCE"}
+    observation_schema = {
+        "type": "object",
+        "properties": {
+            "text": {"type": "string"},
+            "referenceIds": {"type": "array", "items": {"type": "string", "enum": list(references)}},
+        },
+        "required": ["text", "referenceIds"],
+        "additionalProperties": False,
+    }
+    schema = {
+        "type": "object",
+        "properties": {
+            "factIds": {"type": "array", "items": {"type": "string", "enum": [fact.id for fact in package.facts]}},
+            "questions": {"type": "array", "items": observation_schema},
+            "suggestions": {"type": "array", "items": observation_schema},
+        },
+        "required": ["factIds", "questions", "suggestions"],
+        "additionalProperties": False,
+    }
     payload = {
         "model": model,
         "messages": [
             {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": package.model_dump_json()},
+            {"role": "user", "content": json.dumps({**package.model_dump(), "references": references}, ensure_ascii=False)},
         ],
-        "response_format": {"type": "json_object"},
+        "response_format": {"type": "json_schema", "json_schema": {"name": "manulattice_investigation", "strict": True, "schema": schema}},
         "max_completion_tokens": MAX_COMPLETION_TOKENS,
         "store": False,
     }
@@ -167,6 +186,12 @@ async def review(client: httpx.AsyncClient, endpoint: str, model: str, package: 
         return {"status": "INVALID_MODEL"}
     try:
         decision = Decision.model_validate_json(choice["message"]["content"])
+        grounded = {"factIds": decision.factIds}
+        for field in ("questions", "suggestions"):
+            grounded[field] = [
+                {"text": item.text, "references": [references[ref] for ref in item.referenceIds]}
+                for item in getattr(decision, field)
+            ]
     except (ValidationError, TypeError, KeyError):
         return {"status": "INVALID_MODEL", "usage": measured}
-    return {"status": "COMPLETED", "decision": decision.model_dump(), "usage": measured}
+    return {"status": "COMPLETED", "decision": grounded, "usage": measured}

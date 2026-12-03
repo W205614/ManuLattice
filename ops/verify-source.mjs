@@ -31,23 +31,29 @@ for (const [name, value] of Object.entries(values)) {
     { mode: 0o444 })
 }
 
+const flags = process.argv.slice(2)
+const imagesMode = flags.includes('--images')
+const agentMode = flags.find(flag => flag === '--agent-stub' || flag === '--agent-model')
+assert.equal(flags.length, Number(imagesMode) + Number(Boolean(agentMode)), 'Unknown source verification mode')
 const env = {
   ...process.env,
   MANULATTICE_SECRET_DIR: secrets,
   MANULATTICE_PORT: String(port),
   MANULATTICE_COOKIE_SECURE: 'false',
-  MANULATTICE_API_IMAGE: `manulattice-api:${project}`,
-  MANULATTICE_WEB_IMAGE: `manulattice-web:${project}`,
+  MANULATTICE_API_IMAGE: imagesMode ? process.env.MANULATTICE_API_IMAGE : `manulattice-api:${project}`,
+  MANULATTICE_WEB_IMAGE: imagesMode ? process.env.MANULATTICE_WEB_IMAGE : `manulattice-web:${project}`,
 }
-const composeArgs = ['compose', '--project-name', project, '-f', 'compose.yaml', '-f', 'compose.source.yaml']
-const agentMode = process.argv[2]
-assert.ok(!agentMode || ['--agent-stub', '--agent-model'].includes(agentMode), 'Unknown source verification mode')
+assert.ok(env.MANULATTICE_API_IMAGE && env.MANULATTICE_WEB_IMAGE, 'Set API and Web candidate references for --images')
+const composeArgs = ['compose', '--project-name', project, '-f', 'compose.yaml', '-f',
+  imagesMode ? 'compose.images.yaml' : 'compose.source.yaml']
 if (agentMode) {
   const token = join(secrets, 'agent-token')
   writeFileSync(token, randomBytes(32).toString('base64url'), { mode: 0o444 })
   env.MANULATTICE_AGENT_TOKEN_FILE = token
-  env.MANULATTICE_AGENT_IMAGE = `manulattice-agent:${project}`
-  composeArgs.push('-f', 'compose.agent.yaml', '-f', 'compose.agent.source.yaml')
+  env.MANULATTICE_AGENT_IMAGE = imagesMode ? process.env.MANULATTICE_AGENT_IMAGE : `manulattice-agent:${project}`
+  assert.ok(env.MANULATTICE_AGENT_IMAGE, 'Set the Agent candidate reference for --images')
+  composeArgs.push('-f', 'compose.agent.yaml')
+  if (!imagesMode) composeArgs.push('-f', 'compose.agent.source.yaml')
   if (agentMode === '--agent-stub') {
     const key = join(secrets, 'model-key')
     writeFileSync(key, 'isolated-synthetic-provider-token', { mode: 0o444 })
@@ -88,9 +94,14 @@ const url = 'http://127.0.0.1:' + port
 console.log(`Isolated project ${project}; environment ${url}`)
 let stackStarted = false
 try {
-  compose(['build', 'api', 'web', ...(agentMode ? ['agent'] : [])])
+  if (imagesMode) {
+    for (const ref of [env.MANULATTICE_API_IMAGE, env.MANULATTICE_WEB_IMAGE, ...(agentMode ? [env.MANULATTICE_AGENT_IMAGE] : [])]) {
+      const identity = docker(['image', 'inspect', '--format', '{{.Id}} {{.Os}}/{{.Architecture}}', ref], { capture: true }).trim()
+      console.log(`Candidate ${ref}: ${identity}`)
+    }
+  } else compose(['build', 'api', 'web', ...(agentMode ? ['agent'] : [])])
   stackStarted = true
-  compose(['up', '-d', '--wait', '--wait-timeout', '180'])
+  compose(['up', '-d', '--no-build', '--wait', '--wait-timeout', '180'])
   const web = compose(['ps', '-q', 'web'], { capture: true }).trim()
   assert.equal(docker(['inspect', '-f', '{{index .Config.Labels "com.docker.compose.project"}}', web],
     { capture: true }).trim(), project)
@@ -140,7 +151,7 @@ try {
     '-Atqc', 'SELECT count(*) FROM app.installation'], { capture: true }).trim(), '3')
   const current = await fetch(url + '/api/v1/session/csrf', { signal: AbortSignal.timeout(5000) })
   assert.equal(current.status, 200)
-  console.log('Source installation, cold-start and browser acceptance passed.')
+  console.log(`${imagesMode ? 'Image' : 'Source'} installation, cold-start and browser acceptance passed.`)
 } finally {
   if (stackStarted) compose(['stop'])
   console.log(`Verification project retained in stopped state if created: ${project}`)
