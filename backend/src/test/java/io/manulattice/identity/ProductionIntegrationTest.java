@@ -291,7 +291,7 @@ class ProductionIntegrationTest {
         String rejectedWork=command(planner,"/sales-lines/"+rejectedLine+"/work-order",Map.of("version",2,"routeId",route));
         String rejected=execution(rejectedWork,1,"1");
         reserveIssue(rejected,rawA,location,"1");
-        book(step(rejected,0),cutter,OffsetDateTime.now(ZoneOffset.UTC).minusSeconds(1),2);
+        book(step(rejected,0),cutter,restored.plus(1,ChronoUnit.MILLIS),2);
         start(rejected,0);
         var rejectedIssue=run(rejected).get("issues").get(0);
         command(operator,"/executions/"+rejected+"/issues/"+id(rejectedIssue)+"/consume",Map.of("version",1,"quantity","1"));
