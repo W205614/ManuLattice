@@ -26,6 +26,12 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/v1/factories/{factory}/maintenance")
 public class MaintenanceController {
+    private static final String TASKS = """
+            SELECT t.id,t.kind,t.state,t.version,t.due_date AS "dueDate",t.interval_days AS "intervalDays",t.description,
+               t.assignee,t.completion,d.code AS "deviceCode",d.id AS "deviceId"
+            FROM maintenance_task t JOIN device d ON (t.factory_id,t.device_id)=(d.factory_id,d.id)
+            WHERE t.factory_id=?
+            """;
     private final JdbcTemplate jdbc;
     private final BusinessData data;
     private final BusinessCommands commands;
@@ -43,12 +49,14 @@ public class MaintenanceController {
     public Object tasks(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,
                         @RequestParam(defaultValue="0") @Min(0) int offset) {
         access.require(factory,UUID.fromString(actor),false,MAINTENANCE,PLANNER,OPERATOR,WAREHOUSE);
-        return jdbc.queryForList("""
-                SELECT t.id,t.kind,t.state,t.version,t.due_date AS "dueDate",t.interval_days AS "intervalDays",t.description,
-                   t.assignee,t.completion,d.code AS "deviceCode",d.id AS "deviceId"
-                FROM maintenance_task t JOIN device d ON (t.factory_id,t.device_id)=(d.factory_id,d.id)
-                WHERE t.factory_id=? ORDER BY (t.state='COMPLETE'),t.due_date,t.id LIMIT 100 OFFSET ?
-                """,factory,offset);
+        return jdbc.queryForList(TASKS+"ORDER BY (t.state='COMPLETE'),t.due_date,t.id LIMIT 100 OFFSET ?",factory,offset);
+    }
+
+    @GetMapping("/{task}")
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Object task(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,@PathVariable UUID task) {
+        access.require(factory,UUID.fromString(actor),false,MAINTENANCE,PLANNER,OPERATOR,WAREHOUSE);
+        return data.require(TASKS+"AND t.id=?",factory,task);
     }
 
     @PostMapping

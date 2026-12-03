@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { states, useOperations } from './useOperations'
-import type { CatalogEntry, Document } from './useOperations'
+import type { Document } from './useOperations'
+import CatalogSelect from './CatalogSelect.vue'
 import type { Action } from '../types'
 
 const props = defineProps<{ factoryId: string; accountId: string; actions: Action[] }>()
@@ -24,11 +25,11 @@ interface Lot {
 const tab = ref<'stock' | 'counts'>(approver && !warehouse ? 'counts' : 'stock')
 const balances = ref<Balance[]>([])
 const counts = ref<Count[]>([])
-const locations = ref<CatalogEntry[]>([])
 const lot = ref<Lot>()
 const lotPage = ref(0)
 const state = ref('')
 const locationId = ref('')
+const query = ref('')
 const page = ref(0)
 const selected = ref<Balance>()
 const command = ref<'transfer' | 'count' | ''>('')
@@ -44,11 +45,9 @@ async function reload(next = page.value) {
   } else {
     if (state.value) params.set('state', state.value)
     if (locationId.value) params.set('locationId', locationId.value)
-    const data = await read(get => Promise.all([
-      get<Balance[]>('/inventory/balances?' + params),
-      get<CatalogEntry[]>('/master/locations?size=100'),
-    ]))
-    if (data) [balances.value, locations.value] = data
+    if (query.value) params.set('q', query.value)
+    const rows = await read(get => get<Balance[]>('/inventory/balances?' + params))
+    if (rows) balances.value = rows
   }
   page.value = next
 }
@@ -119,9 +118,8 @@ onMounted(() => reload())
       <label>批次状态<select v-model="state"><option value="">全部状态</option>
         <option v-for="entry in lotStates" :key="entry" :value="entry">{{ states[entry] }}</option>
       </select></label>
-      <label>库存库位<select v-model="locationId"><option value="">全部库位</option>
-        <option v-for="location in locations" :key="location.id" :value="location.id">{{ location.code }} · {{ location.name }}</option>
-      </select></label>
+      <label>批号或物料<input v-model.trim="query" type="search" maxlength="100" placeholder="输入批号、物料编码或名称"></label>
+      <CatalogSelect v-model="locationId" :factory-id="factoryId" path="/master/locations" label="库存库位" empty-label="全部库位" @session-expired="emit('sessionExpired')" />
       <button :disabled="loading || pending">筛选库存</button>
     </form>
     <p v-if="loading" role="status">正在读取库存…</p>
@@ -159,11 +157,8 @@ onMounted(() => reload())
     <form v-if="command && selected" class="member-form stack" @submit.prevent="apply">
       <h3>{{ selected.lotNumber }} · {{ selected.locationCode }}</h3>
       <fieldset :disabled="pending" class="form-fields">
-        <label v-if="command === 'transfer'">目的库位<select v-model="form.destinationId" required>
-          <option value="" disabled>选择库位</option>
-          <option v-for="location in locations.filter(item => item.id !== selected?.locationId)" :key="location.id"
-            :value="location.id">{{ location.code }} · {{ location.name }}</option>
-        </select></label>
+        <CatalogSelect v-if="command === 'transfer'" v-model="form.destinationId" :factory-id="factoryId"
+          path="/master/locations" label="目的库位" :exclude-id="selected.locationId" required @session-expired="emit('sessionExpired')" />
         <label>{{ command === 'transfer' ? '调拨数量' : '实盘数量' }}
           <input v-model.trim="form.quantity" inputmode="numeric" pattern="0|[1-9][0-9]{0,18}" required>
         </label>

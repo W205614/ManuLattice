@@ -45,20 +45,32 @@ class ProductionSetup {
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public List<Map<String,Object>> list(UUID factory, UUID actor, Catalog kind, int offset, int size) {
+    public List<Map<String,Object>> list(UUID factory, UUID actor, Catalog kind, int offset, int size,
+                                         String query, UUID selected, UUID material, boolean published) {
         access.require(factory,actor,false,SALES,PLANNER,OPERATOR,WAREHOUSE,QUALITY_INSPECTOR,QUALITY_APPROVER,MAINTENANCE);
-        String select = switch (kind) {
-            case boms, routes -> "id, material_id AS \"materialId\",revision,version,state";
-            case finalSpecs,processSpecs -> "id, material_id AS \"materialId\",revision,version,state,criteria";
-            case devices -> "id,code,name,enabled,version";
-            default -> "id,code,name";
+        return switch (kind) {
+            case boms, routes, finalSpecs, processSpecs -> {
+                String criteria = kind == Catalog.finalSpecs || kind == Catalog.processSpecs ? ",c.criteria" : "";
+                yield jdbc.queryForList("""
+                        SELECT c.id,c.material_id AS "materialId",m.code AS "materialCode",m.name AS "materialName",
+                               c.revision,c.version,c.state%s
+                        FROM %s c JOIN material m ON (c.factory_id,c.material_id)=(m.factory_id,m.id)
+                        WHERE c.factory_id=? AND c.id=coalesce(?,c.id) AND c.material_id=coalesce(?,c.material_id)
+                          AND (NOT ? OR c.state='PUBLISHED')
+                          AND (strpos(lower(m.code),lower(?))>0 OR strpos(lower(m.name),lower(?))>0)
+                        ORDER BY c.material_id,c.revision DESC,c.id LIMIT ? OFFSET ?
+                        """.formatted(criteria,kind.table),factory,selected,material,published,query,query,size,offset);
+            }
+            default -> {
+                if (material != null || published) throw ApiException.invalid("该目录不支持物料或发布状态筛选。");
+                String columns = kind == Catalog.devices ? "id,code,name,enabled,version" : "id,code,name";
+                yield jdbc.queryForList("SELECT "+columns+" FROM "+kind.table+"""
+                         WHERE factory_id=? AND id=coalesce(?,id)
+                           AND (strpos(lower(code),lower(?))>0 OR strpos(lower(name),lower(?))>0)
+                         ORDER BY code,id LIMIT ? OFFSET ?
+                        """,factory,selected,query,query,size,offset);
+            }
         };
-        String order = switch (kind) {
-            case boms, routes, finalSpecs, processSpecs -> "material_id,revision DESC";
-            default -> "code";
-        };
-        return jdbc.queryForList("SELECT "+select+" FROM "+kind.table+" WHERE factory_id=? ORDER BY "+order+",id LIMIT ? OFFSET ?",
-                factory,size,offset);
     }
 
     @Transactional

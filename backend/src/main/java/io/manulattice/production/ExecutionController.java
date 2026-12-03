@@ -120,4 +120,12 @@ class ExecutionController {
                  @RequestParam(defaultValue="0") @Min(0) int offset,@RequestParam(defaultValue="25") @Min(1) @Max(100) int size) {
         return trace.query(factory,UUID.fromString(actor),type,id,forward,offset,size);
     }
+
+    @GetMapping("/trace/{type}")
+    Object traceNumber(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,
+                       @PathVariable ManufacturingTrace.Target type,@RequestParam @NotBlank @Size(max=100) String number,
+                       @RequestParam(defaultValue="true") boolean forward,
+                       @RequestParam(defaultValue="0") @Min(0) int offset,@RequestParam(defaultValue="25") @Min(1) @Max(100) int size) {
+        return trace.queryByNumber(factory,UUID.fromString(actor),type,number.strip(),forward,offset,size);
+    }
 }

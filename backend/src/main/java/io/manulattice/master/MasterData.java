@@ -37,7 +37,7 @@ class MasterData {
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public List<Map<String, Object>> list(UUID factory, UUID actor, Catalog catalog, int offset, int size) {
+    public List<Map<String, Object>> list(UUID factory, UUID actor, Catalog catalog, int offset, int size, String query, UUID selected) {
         access.require(factory, actor, false, PURCHASER, PURCHASE_APPROVER, WAREHOUSE, PLANNER,
                 QUALITY_INSPECTOR, QUALITY_APPROVER, INVENTORY_APPROVER, SALES, OPERATOR);
         String columns = switch (catalog) {
@@ -45,8 +45,11 @@ class MasterData {
             case locations -> "id, code, name, warehouse_id AS \"warehouseId\"";
             default -> "id, code, name";
         };
-        return jdbc.queryForList("SELECT " + columns + " FROM " + catalog.table
-                + " WHERE factory_id = ? ORDER BY code, id LIMIT ? OFFSET ?", factory, size, offset);
+        return jdbc.queryForList("SELECT " + columns + " FROM " + catalog.table + """
+                 WHERE factory_id = ? AND id = coalesce(?, id)
+                   AND (strpos(lower(code), lower(?)) > 0 OR strpos(lower(name), lower(?)) > 0)
+                 ORDER BY code, id LIMIT ? OFFSET ?
+                """, factory, selected, query, query, size, offset);
     }
 
     @Transactional

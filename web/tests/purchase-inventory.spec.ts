@@ -34,7 +34,7 @@ async function inspect(entry: Page, approval: Page, supplierLot: string, good: s
 async function receive(page: Page, lot: string, amount: string, totals: string) {
   await page.getByRole('button', { name: '登记到货', exact: true }).click()
   await page.getByLabel('到货采购行').selectOption({ index: 1 })
-  await page.getByLabel('收货库位').selectOption({ label: 'STAGE2-A · 入厂库位' })
+  await page.getByRole('combobox',{ name: '收货库位', exact: true }).selectOption({ label: 'STAGE2-A · 入厂库位' })
   await page.getByLabel('供应商批号').fill(lot)
   await page.getByLabel('到货数量').fill(amount)
   await page.getByRole('button', { name: '确认收货' }).click()
@@ -78,9 +78,9 @@ test('采购 110 件、来料复检、供应商附件权限和 100/110 报表', 
 
   await moduleLink(buyer, '采购申请').click()
   await buyer.getByRole('button', { name: '新建采购申请' }).click()
-  await buyer.getByLabel('申请供应商').selectOption({ label: 'STAGE2-SUP · 甲方供应商' })
+  await buyer.getByRole('combobox',{ name: '申请供应商', exact: true }).selectOption({ label: 'STAGE2-SUP · 甲方供应商' })
   await buyer.getByLabel('申请原因').fill('计划消耗 100 件，加购 10 件备用')
-  await buyer.getByLabel('采购物料').selectOption({ label: 'STAGE2-BILLET · 来料钢坯' })
+  await buyer.getByRole('combobox',{ name: '采购物料', exact: true }).selectOption({ label: 'STAGE2-BILLET · 来料钢坯' })
   await buyer.getByLabel('申请数量').fill('110')
   await buyer.getByLabel('单价').fill('9.50')
   await buyer.getByRole('button', { name: '保存采购申请' }).click()

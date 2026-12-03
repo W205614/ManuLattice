@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import type { Action } from '../types'
 import { states, useOperations } from '../operations/useOperations'
+import CatalogSelect from '../operations/CatalogSelect.vue'
 
 const props = defineProps<{ factoryId: string; accountId: string; timeZone: string; actions: Action[] }>()
 const emit = defineEmits<{ sessionExpired: [] }>()
+const route = useRoute()
 const { read, submit, loading, pending, problem, result } = useOperations(props.factoryId, () => emit('sessionExpired'), props.accountId)
 const base = '/maintenance'
 const labels = { INSPECTION: '点检', SERVICE: '保养', REPAIR: '故障报修' }
@@ -16,7 +19,6 @@ interface Task { id: string; deviceId: string; deviceCode: string; kind: keyof t
 interface Downtime { id: string; kind: string; version: number; start: string; end?: string }
 interface Impact { stepId: string; executionId: string; executionNumber: string; state: string; bookingId?: string }
 const tasks = ref<Task[]>([])
-const devices = ref<{ id: string; code: string; name: string }[]>([])
 const current = ref<Task>()
 const intervals = ref<Downtime[]>([])
 const impact = ref<Impact[]>()
@@ -29,13 +31,11 @@ const note = ref('')
 async function load(next = page.value, id = current.value?.id) {
   const response = await read(get => Promise.all([
     get<Task[]>(base + '?offset=' + next * 100),
-    writable.value || props.actions.includes('MAINTENANCE_REPORT')
-      ? get<{ id: string; code: string; name: string }[]>('/production/catalog/devices?size=100') : [],
+    id ? get<Task>(base + '/' + id) : undefined,
     id && showIntervals.value ? get<Downtime[]>(base + '/' + id + '/downtime') : [],
   ]))
   if (response) {
-    [tasks.value, devices.value, intervals.value] = response
-    current.value = tasks.value.find(row => row.id === id)
+    [tasks.value, current.value, intervals.value] = response
     page.value = next
   }
 }
@@ -60,7 +60,11 @@ async function inspect(row: Downtime) {
 }
 
 const displayTime = new Intl.DateTimeFormat('zh-CN', { timeZone: props.timeZone, dateStyle: 'short', timeStyle: 'short' })
-onMounted(() => void load())
+watch(() => route.query.task, id => {
+  current.value = undefined
+  impact.value = undefined
+  void load(0, typeof id === 'string' ? id : undefined)
+}, { immediate: true })
 </script>
 
 <template>
@@ -69,8 +73,7 @@ onMounted(() => void load())
     <p v-if="problem" class="notice error" role="alert">{{ problem }}</p>
     <p v-if="result" class="notice success" role="status">{{ result }}</p>
     <form v-if="writable || actions.includes('MAINTENANCE_REPORT')" class="member-form stack" @submit.prevent="create">
-      <label>设备<select v-model="task.deviceId" required><option disabled value="">选择设备</option>
-        <option v-for="device in devices" :key="device.id" :value="device.id">{{ device.code }} · {{ device.name }}</option></select></label>
+      <CatalogSelect v-model="task.deviceId" :factory-id="factoryId" path="/production/catalog/devices" label="设备" required @session-expired="emit('sessionExpired')" />
       <label v-if="writable">计划类型<select v-model="task.kind"><option v-for="(label, kind) in labels" :key="kind" :value="kind">{{ label }}</option></select></label>
       <label>维护内容<textarea v-model.trim="task.description" maxlength="500" required></textarea></label>
       <template v-if="task.kind !== 'REPAIR'">

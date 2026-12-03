@@ -12,9 +12,15 @@ import io.manulattice.operations.BusinessData;
 import jakarta.validation.constraints.*;
 import java.sql.Timestamp;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
+import java.time.temporal.TemporalAccessor;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -27,6 +33,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 class SchedulingService {
+    private static final DateTimeFormatter APPOINTMENT_TIME = new DateTimeFormatterBuilder()
+            .append(DateTimeFormatter.ISO_LOCAL_DATE_TIME).optionalStart().appendOffsetId().optionalEnd()
+            .toFormatter().withResolverStyle(ResolverStyle.STRICT);
     private final JdbcTemplate jdbc;
     private final BusinessData data;
     private final FactoryAuthorization access;
@@ -89,8 +98,9 @@ class SchedulingService {
     @Transactional
     public Receipt book(UUID factory,UUID actor,UUID step,UUID key,Booking input,UUID request) {
         var scope=access.require(factory,actor,true,PLANNER);
-        var start=input.start().withOffsetSameInstant(ZoneOffset.UTC);
-        var end=input.end().withOffsetSameInstant(ZoneOffset.UTC);
+        var zone=setup.zone(factory);
+        var start=bookingTime(input.start(),zone);
+        var end=bookingTime(input.end(),zone);
         if(!end.isAfter(start)) throw ApiException.invalid("预约结束时间须晚于开始时间。");
         return commands.once(scope,"confirm-device-booking",key,List.of(step,input.version(),input.deviceId(),start,end),()->{
             var locked=runs.lockStep(factory,step); state(locked.step(),"PLANNED"); version(locked.step(),input.version());
@@ -105,7 +115,6 @@ class SchedulingService {
                     """,Boolean.class,factory,device,id(locked.step(),"operation_id")))) {
                 throw ApiException.conflict("DEVICE_CAPABILITY_MISMATCH","设备不具备该工序能力。");
             }
-            var zone=setup.zone(factory);
             var now=now();
             var date=now.atZoneSameInstant(zone).toLocalDate();
             var day=start.atZoneSameInstant(zone).toLocalDate();
@@ -130,6 +139,20 @@ class SchedulingService {
             jdbc.update("UPDATE execution_step SET version=version+1 WHERE factory_id=? AND id=?",factory,step);
             return commands.audit(scope,"DEVICE_BOOKED",step,input.version()+1,request,Map.of("bookingId",id,"deviceId",device));
         });
+    }
+
+    private static OffsetDateTime bookingTime(String value, ZoneId zone) {
+        TemporalAccessor parsed;
+        try {
+            parsed=APPOINTMENT_TIME.parseBest(value,OffsetDateTime::from,LocalDateTime::from);
+        } catch (DateTimeParseException invalid) {
+            throw ApiException.invalid("请选择有效的预约日期与时间。");
+        }
+        if (parsed instanceof OffsetDateTime explicit) return explicit.withOffsetSameInstant(ZoneOffset.UTC);
+        var local=LocalDateTime.from(parsed);
+        var offsets=zone.getRules().getValidOffsets(local);
+        if (offsets.size()!=1) throw ApiException.invalid("该工厂时间处于时区切换区间，请选择系统建议时段。");
+        return local.atOffset(offsets.getFirst()).withOffsetSameInstant(ZoneOffset.UTC);
     }
 
     @Transactional
@@ -299,7 +322,8 @@ class SchedulingService {
         }
     }
 
-    record Booking(@Min(1) long version,@NotNull UUID deviceId,@NotNull OffsetDateTime start,@NotNull OffsetDateTime end) {}
+    record Booking(@Min(1) long version,@NotNull UUID deviceId,
+                   @NotBlank @Size(max=40) String start,@NotBlank @Size(max=40) String end) {}
     record Report(@Min(1) long version,@NotNull @Size(max=19) String good,@NotNull @Size(max=19) String bad) {}
     record Candidate(UUID deviceId,String deviceCode,OffsetDateTime start,OffsetDateTime end) {}
     private record Window(OffsetDateTime start,OffsetDateTime end) {}

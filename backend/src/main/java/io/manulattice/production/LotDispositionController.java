@@ -24,6 +24,15 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/v1/factories/{factory}/lot-quality")
 public class LotDispositionController {
+    private static final String LOT_VIEW = """
+            SELECT l.id,l.number,l.state,l.version,l.execution_id AS "executionId",l.receipt_line_id AS "receiptLineId",
+                p.supplier_id AS "supplierId",m.code AS "materialCode",m.unit,
+                (SELECT coalesce(sum(b.on_hand),0)::text FROM stock_balance b WHERE (b.factory_id,b.lot_id)=(l.factory_id,l.id)) AS quantity
+            FROM stock_lot l JOIN material m ON (l.factory_id,l.material_id)=(m.factory_id,m.id)
+            LEFT JOIN goods_receipt_line r ON (l.factory_id,l.receipt_line_id)=(r.factory_id,r.id)
+            LEFT JOIN purchase_order p ON (r.factory_id,r.order_id)=(p.factory_id,p.id)
+            WHERE l.factory_id=?
+            """;
     private final JdbcTemplate jdbc;
     private final BusinessData data;
     private final FactoryAuthorization access;
@@ -41,14 +50,8 @@ public class LotDispositionController {
     public Object lots(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,
                        @RequestParam(defaultValue="false") boolean released,@RequestParam(defaultValue="0") @Min(0) int offset) {
         access.require(factory,UUID.fromString(actor),false,QUALITY_INSPECTOR,QUALITY_APPROVER);
-        return jdbc.queryForList("""
-                SELECT l.id,l.number,l.state,l.version,l.execution_id AS "executionId",l.receipt_line_id AS "receiptLineId",
-                    p.supplier_id AS "supplierId",m.code AS "materialCode",m.unit,
-                    (SELECT coalesce(sum(b.on_hand),0)::text FROM stock_balance b WHERE (b.factory_id,b.lot_id)=(l.factory_id,l.id)) AS quantity
-                FROM stock_lot l JOIN material m ON (l.factory_id,l.material_id)=(m.factory_id,m.id)
-                LEFT JOIN goods_receipt_line r ON (l.factory_id,l.receipt_line_id)=(r.factory_id,r.id)
-                LEFT JOIN purchase_order p ON (r.factory_id,r.order_id)=(p.factory_id,p.id)
-                WHERE l.factory_id=? AND (l.state IN ('ISOLATED','REWORK_HELD') OR (? AND l.state='RELEASED'))
+        return jdbc.queryForList(LOT_VIEW+"""
+                AND (l.state IN ('ISOLATED','REWORK_HELD') OR (? AND l.state='RELEASED'))
                 ORDER BY l.number DESC LIMIT 100 OFFSET ?
                 """,factory,released,offset);
     }
@@ -57,8 +60,8 @@ public class LotDispositionController {
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Object detail(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,@PathVariable UUID lot) {
         access.require(factory,UUID.fromString(actor),false,QUALITY_INSPECTOR,QUALITY_APPROVER,INVESTIGATOR);
-        data.require("SELECT id FROM stock_lot WHERE factory_id=? AND id=?",factory,lot);
         return Map.of(
+                "lot",data.require(LOT_VIEW+"AND l.id=?",factory,lot),
                 "dispositions",jdbc.queryForList("""
                     SELECT id,kind,state,version,reason,passed,quantity::text,decision_reason AS "decisionReason",prior_id AS "priorId",
                       original_iqc_id AS "incomingInspectionId",original_fqc_id AS "finalInspectionId",

@@ -22,8 +22,10 @@ class PlanningController {
     @GetMapping("/production/catalog/{kind}")
     Object catalog(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,
                    @PathVariable ProductionSetup.Catalog kind,@RequestParam(defaultValue="0") @Min(0) int offset,
-                   @RequestParam(defaultValue="25") @Min(1) @Max(100) int size) {
-        return setup.list(factory,UUID.fromString(actor),kind,offset,size);
+                   @RequestParam(defaultValue="25") @Min(1) @Max(100) int size,
+                   @RequestParam(defaultValue="") @Size(max=100) String q,@RequestParam(required=false) UUID id,
+                   @RequestParam(required=false) UUID materialId,@RequestParam(defaultValue="false") boolean published) {
+        return setup.list(factory,UUID.fromString(actor),kind,offset,size,q.strip(),id,materialId,published);
     }
 
     @GetMapping("/production/catalog/{kind}/{id}")
@@ -122,6 +124,11 @@ class PlanningController {
     Object works(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,
                  @RequestParam(defaultValue="0") @Min(0) int offset,@RequestParam(defaultValue="25") @Min(1) @Max(100) int size) {
         return runs.works(factory,UUID.fromString(actor),offset,size);
+    }
+
+    @GetMapping("/work-orders/{work}")
+    Object work(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,@PathVariable UUID work) {
+        return runs.work(factory,UUID.fromString(actor),work);
     }
 
     @GetMapping("/work-orders/{work}/executions")

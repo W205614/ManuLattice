@@ -30,8 +30,18 @@ public class ManufacturingTrace {
 
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Map<String,Object> query(UUID factory,UUID actor,Target target,UUID id,boolean forward,int offset,int size) {
+        return query(factory,actor,target,"id",id,forward,offset,size);
+    }
+
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Map<String,Object> queryByNumber(UUID factory,UUID actor,Target target,String number,boolean forward,int offset,int size) {
+        return query(factory,actor,target,"number",number,forward,offset,size);
+    }
+
+    private Map<String,Object> query(UUID factory,UUID actor,Target target,String column,Object reference,boolean forward,int offset,int size) {
         access.require(factory,actor,false,PLANNER,WAREHOUSE,QUALITY_INSPECTOR,QUALITY_APPROVER,OPERATOR,INVESTIGATOR);
-        data.require("SELECT id FROM "+target.table+" WHERE factory_id=? AND id=?",factory,id);
+        var root=data.require("SELECT id,number FROM "+target.table+" WHERE factory_id=? AND "+column+"=?",factory,reference);
+        var id=BusinessData.id(root,"id");
         var nodes=jdbc.queryForList("""
                 WITH RECURSIVE scope AS (SELECT ?::uuid AS factory_id,?::boolean AS forward),
                 edges(source_kind,source_id,dest_kind,dest_id) AS (
@@ -90,7 +100,7 @@ public class ManufacturingTrace {
         for(var node:page) {
             if("execution".equals(node.get("kind"))) attachExecution(factory,node);
         }
-        return Map.of("targetType",target.name(),"targetId",id,"forward",forward,"nodes",page,"hasMore",more);
+        return Map.of("targetType",target.name(),"targetId",id,"targetNumber",root.get("number"),"forward",forward,"nodes",page,"hasMore",more);
     }
 
     private void attachExecution(UUID factory,Map<String,Object> node) {

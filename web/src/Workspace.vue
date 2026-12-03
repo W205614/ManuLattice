@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiFailure, errorMessage, factoryPath, request } from './api'
-import { roleLabels } from './types'
+import WorkQueue from './WorkQueue.vue'
 import type { FactoryAccess } from './types'
 import MembersPanel from './MembersPanel.vue'
 import AuditPanel from './AuditPanel.vue'
@@ -122,10 +122,11 @@ onBeforeUnmount(() => read?.abort())
       <SalesPanel v-else-if="section === 'sales' && available(section)" :factory-id="factoryId"
         :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
       <RunsPanel v-else-if="section === 'production' && available(section)" :factory-id="factoryId"
-        :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
+        :account-id="accountId" :actions="scope.allowedActions" :time-zone="scope.factory.timeZone" @session-expired="emit('refreshSession')" />
       <FinalPanel v-else-if="section === 'fqc' && available(section)" :factory-id="factoryId"
         :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
-      <TracePanel v-else-if="section === 'trace' && available(section)" :factory-id="factoryId" />
+      <TracePanel v-else-if="section === 'trace' && available(section)" :factory-id="factoryId" :can-disposition="!!available('lot-quality')"
+        @session-expired="emit('refreshSession')" />
       <ProcessQualityPanel v-else-if="section === 'quality' && available(section)" :factory-id="factoryId"
         :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
       <LotQualityPanel v-else-if="section === 'lot-quality' && available(section)" :factory-id="factoryId"
@@ -139,32 +140,7 @@ onBeforeUnmount(() => read?.abort())
       <InvestigationPanel v-else-if="section === 'investigations' && available(section)" :factory-id="factoryId"
         :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
       <div v-else-if="section" class="panel" role="alert">当前账号没有此操作权限。</div>
-      <div v-else class="overview">
-        <section class="panel">
-          <h2>当前岗位</h2>
-          <ul v-if="scope.roles.length" class="role-list">
-            <li v-for="role in scope.roles" :key="role">{{ roleLabels[role] }}</li>
-          </ul>
-          <p v-else>暂无岗位。</p>
-        </section>
-        <section class="panel">
-          <h2>可用功能</h2>
-          <ul v-if="scope.allowedActions.length" class="module-list">
-            <li v-if="scope.allowedActions.includes('MANAGE_MEMBERS')">
-              <RouterLink :to="{ name: 'factory', params: { factoryId, section: 'members' } }">创建账号与管理成员授权 <span aria-hidden="true">→</span></RouterLink>
-            </li>
-            <li v-if="scope.allowedActions.includes('VIEW_AUDIT')">
-              <RouterLink :to="{ name: 'factory', params: { factoryId, section: 'audit' } }">查询本厂授权记录 <span aria-hidden="true">→</span></RouterLink>
-            </li>
-            <template v-for="module in modules" :key="module.section">
-              <li v-if="available(module.section)">
-                <RouterLink :to="{ name: 'factory', params: { factoryId, section: module.section } }">{{ module.label }}</RouterLink>
-              </li>
-            </template>
-          </ul>
-          <p v-else>当前岗位暂无可办理功能。</p>
-        </section>
-      </div>
+      <WorkQueue v-else :scope="scope" @session-expired="emit('refreshSession')" />
     </template>
   </main>
 </template>

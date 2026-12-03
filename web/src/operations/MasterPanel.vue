@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { states, useOperations } from './useOperations'
 import type { CatalogEntry } from './useOperations'
+import CatalogSelect from './CatalogSelect.vue'
 
 const props = defineProps<{ factoryId: string }>()
 const emit = defineEmits<{ sessionExpired: [] }>()
@@ -12,8 +13,6 @@ interface Spec { id: string; materialId: string; materialCode: string; revision:
 const section = ref<Kind>('materials')
 const entries = ref<CatalogEntry[]>([])
 const specs = ref<Spec[]>([])
-const materials = ref<CatalogEntry[]>([])
-const warehouses = ref<CatalogEntry[]>([])
 const selected = ref('')
 const editing = ref<Spec>()
 const form = reactive({ code: '', name: '', unit: '', materialId: '', criteria: '', warehouseId: '' })
@@ -24,12 +23,11 @@ async function reload(next = page.value) {
   const kind = section.value
   const query = '?size=21&offset=' + next * 20
   if (kind === 'specs') {
-    const data = await read(get => Promise.all([get<Spec[]>('/master/specs' + query), get<CatalogEntry[]>('/master/materials?size=100')]))
-    if (data) [specs.value, materials.value] = data
+    const data = await read(get => get<Spec[]>('/master/specs' + query))
+    if (data) specs.value = data
   } else {
-    const data = await read(get => Promise.all([get<CatalogEntry[]>('/master/' + kind + query),
-      kind === 'locations' ? get<CatalogEntry[]>('/master/warehouses?size=100') : []]))
-    if (data) [entries.value, warehouses.value] = data
+    const data = await read(get => get<CatalogEntry[]>('/master/' + kind + query))
+    if (data) entries.value = data
   }
   page.value = next
 }
@@ -93,22 +91,16 @@ onMounted(() => reload())
       <h3>{{ selected || editing ? '编辑' : '新增' }}{{ labels[section] }}</h3>
       <fieldset :disabled="pending" class="form-fields">
         <template v-if="section === 'specs'">
-          <label>规格物料
-            <select v-model="form.materialId" :disabled="!!editing" required>
-              <option value="" disabled>选择物料</option>
-              <option v-for="item in materials" :key="item.id" :value="item.id">{{ item.code }} · {{ item.name }}</option>
-            </select>
-          </label>
+          <CatalogSelect v-model="form.materialId" :factory-id="factoryId" path="/master/materials" label="规格物料"
+            :disabled="!!editing" required @session-expired="emit('sessionExpired')" />
           <label>检验要求<textarea v-model.trim="form.criteria" required maxlength="2000"></textarea></label>
         </template>
         <template v-else>
           <label>编码<input v-model.trim="form.code" required :readonly="!!selected" maxlength="32"></label>
           <label>名称<input v-model.trim="form.name" required maxlength="100"></label>
           <label v-if="section === 'materials'">基础单位<input v-model.trim="form.unit" required :readonly="!!selected" maxlength="24"></label>
-          <label v-if="section === 'locations'">所属仓库<select v-model="form.warehouseId" :disabled="!!selected" required>
-            <option value="" disabled>选择仓库</option>
-            <option v-for="warehouse in warehouses" :key="warehouse.id" :value="warehouse.id">{{ warehouse.code }} · {{ warehouse.name }}</option>
-          </select></label>
+          <CatalogSelect v-if="section === 'locations'" v-model="form.warehouseId" :factory-id="factoryId" path="/master/warehouses"
+            label="所属仓库" :disabled="!!selected" required @session-expired="emit('sessionExpired')" />
         </template>
       </fieldset>
       <div class="actions">

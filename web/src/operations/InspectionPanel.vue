@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { states, useOperations } from './useOperations'
 import type { Document } from './useOperations'
 import type { Action } from '../types'
 
 const props = defineProps<{ factoryId: string; accountId: string; actions: Action[] }>()
 const emit = defineEmits<{ sessionExpired: [] }>()
+const route = useRoute()
 const { read, submit, pending, loading, problem, result } = useOperations(props.factoryId, () => emit('sessionExpired'), props.accountId)
 interface Inspection extends Document {
   lotNumber: string; materialCode: string; quantity: string; released: string | null; isolated: string | null;
@@ -28,8 +30,7 @@ function display(row?: Inspection) {
   if (row) Object.assign(form, { released: row.released ?? '', isolated: row.isolated ?? '', evidence: row.evidence ?? '' })
 }
 
-async function reload(next = page.value) {
-  const id = detail.value?.id
+async function reload(next = page.value, id = detail.value?.id) {
   const data = await read(get => Promise.all([
     get<Inspection[]>('/inspections?size=21&offset=' + 20 * next + (onlyWaiting.value ? '&pendingOnly=true' : '')),
     id ? get<Inspection>('/inspections/' + id) : undefined,
@@ -41,6 +42,7 @@ async function reload(next = page.value) {
 }
 
 async function select(id: string) {
+  display()
   returning.value = false
   reason.value = ''
   const row = await read(get => get<Inspection>('/inspections/' + id))
@@ -55,7 +57,12 @@ async function act(action: string, body: object = {}) {
   await reload()
 }
 
-onMounted(() => reload())
+watch(() => route.query.inspection, id => {
+  display()
+  returning.value = false
+  reason.value = ''
+  void reload(0, typeof id === 'string' ? id : undefined)
+}, { immediate: true })
 </script>
 
 <template>

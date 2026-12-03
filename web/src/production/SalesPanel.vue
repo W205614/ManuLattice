@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import type { Action } from '../types'
 import { states, useOperations } from '../operations/useOperations'
-import type { CatalogEntry, Document } from '../operations/useOperations'
+import type { Document } from '../operations/useOperations'
+import CatalogSelect from '../operations/CatalogSelect.vue'
 
 const props=defineProps<{ factoryId: string; accountId: string; actions: Action[] }>()
 const emit=defineEmits<{ sessionExpired: [] }>()
@@ -11,19 +13,14 @@ const sales=props.actions.includes('SALES_ORDERS')
 const planner=props.actions.includes('PRODUCTION_PLAN')
 const warehouse=props.actions.includes('SHIPMENT')
 const buyer=props.actions.includes('PURCHASE')
+const route=useRoute()
 interface Demand { code: string; unit: string; required: string; available: string; inbound: string; shortage: string }
 interface SaleLine { id: string; materialId: string; materialCode: string; quantity: string; shipped: string; version: number;
   bomId?: string; bomRevision?: number; closeReason?: string; unallocated: string; demand?: Demand[]; workId?: string }
 interface Shipment { id: string; number: string; quantity: string }
 interface Sale extends Document { customerId: string; customerName: string; dueDate: string; lines: SaleLine[]; shipments: Shipment[] }
-interface Route { id: string; materialId: string; state: string; revision: number }
-interface Lot { lotId: string; lotNumber: string; locationId: string; locationCode: string; materialCode: string; available: string }
 const list=ref<Sale[]>([])
 const current=ref<Sale>()
-const customers=ref<CatalogEntry[]>([])
-const materials=ref<CatalogEntry[]>([])
-const routes=ref<Route[]>([])
-const lots=ref<Lot[]>([])
 const page=ref(0)
 const draft=ref(false)
 const editId=ref('')
@@ -35,17 +32,13 @@ async function load(next=page.value, id=current.value?.id) {
   const loaded=await read(get=>Promise.all([
     get<Sale[]>('/sales-orders?size=21&offset='+20*next),
     id?get<Sale>('/sales-orders/'+id):undefined,
-    sales?get<CatalogEntry[]>('/production/catalog/customers?size=100'):[],
-    sales?get<CatalogEntry[]>('/master/materials?size=100'):[],
-    planner?get<Route[]>('/production/catalog/routes?size=100'):[],
-    warehouse?get<Lot[]>('/inventory/balances?state=RELEASED&size=100'):[],
   ]))
-  if(loaded) { [list.value,current.value,customers.value,materials.value,routes.value,lots.value]=loaded; page.value=next }
+  if(loaded) { [list.value,current.value]=loaded; page.value=next }
 }
 
 function edit(record?:Sale) {
   editId.value=record?.id??''
-  Object.assign(form,{ customerId:record?.customerId??'',dueDate:record?.dueDate??'',
+  Object.assign(form,{ customerId:record?.customerId??'',dueDate:record?.dueDate.slice(0,10)??'',
     lines:record?.lines.map(line=>({materialId:line.materialId,quantity:line.quantity}))??[{materialId:'',quantity:''}] })
   lineAction.value=undefined
   draft.value=true
@@ -75,9 +68,8 @@ async function act() {
   if(kind==='release') response=await submit(path+'/work-order',{version:line.version,routeId:options.routeId})
   else if(kind==='close') response=await submit(path+'/short-close',{version:line.version,reason:options.reason})
   else {
-    const item=lots.value.find(item=>item.lotId+'|'+item.locationId===options.balance)
-    if(!item) return
-    response=await submit(path+'/shipments',{version:line.version,lines:[{lotId:item.lotId,locationId:item.locationId,quantity:options.quantity}]})
+    const [lotId,locationId]=options.balance.split('|')
+    response=await submit(path+'/shipments',{version:line.version,lines:[{lotId,locationId,quantity:options.quantity}]})
   }
   if(response) { lineAction.value=undefined; await load() }
 }
@@ -86,7 +78,12 @@ async function refreshDemand(line:SaleLine) {
   if(await submit('/sales-lines/'+line.id+'/refresh-demand',{version:line.version})) await load()
 }
 
-onMounted(()=>load())
+watch(()=>route.query.order,order=>{
+  current.value=undefined
+  draft.value=false
+  lineAction.value=undefined
+  void load(0,typeof order==='string'?order:undefined)
+},{immediate:true})
 </script>
 
 <template>
@@ -98,15 +95,11 @@ onMounted(()=>load())
     <p v-if="problem" class="notice error" role="alert">{{ problem }}</p><p v-if="result" class="notice success" role="status">{{ result }}</p>
     <form v-if="draft" class="member-form stack" @submit.prevent="save">
       <fieldset class="form-fields" :disabled="pending">
-        <label>客户<select v-model="form.customerId" required><option value="" disabled>选择客户</option>
-          <option v-for="customer in customers" :key="customer.id" :value="customer.id">{{ customer.name }}</option>
-        </select></label>
+        <CatalogSelect v-model="form.customerId" :factory-id="factoryId" path="/production/catalog/customers" label="客户" required @session-expired="emit('sessionExpired')" />
         <label>承诺日期<input v-model="form.dueDate" required type="date"></label>
       </fieldset>
       <fieldset v-for="(line,index) in form.lines" :key="index" class="form-fields" :disabled="pending">
-        <label>成品<select v-model="line.materialId" required><option value="" disabled>选择成品</option>
-          <option v-for="material in materials" :key="material.id" :value="material.id">{{ material.code }} · {{ material.name }}</option>
-        </select></label>
+        <CatalogSelect v-model="line.materialId" :factory-id="factoryId" path="/master/materials" label="成品" required @session-expired="emit('sessionExpired')" />
         <label>订单数量<input v-model.trim="line.quantity" pattern="[1-9][0-9]{0,18}" required></label>
         <button v-if="form.lines.length>1" type="button" @click="form.lines.splice(index,1)">移除订单行</button>
       </fieldset>
@@ -118,7 +111,7 @@ onMounted(()=>load())
     <div v-else-if="list.length" class="table-scroll" tabindex="0" aria-label="客户订单列表">
       <table><thead><tr><th>订单</th><th>客户</th><th>承诺日期</th><th>状态</th><th>操作</th></tr></thead><tbody>
         <tr v-for="record in list.slice(0,20)" :key="record.id"><th scope="row">{{ record.number }}</th>
-          <td>{{ record.customerName }}</td><td>{{ record.dueDate }}</td><td>{{ states[record.state] }}</td>
+          <td>{{ record.customerName }}</td><td>{{ record.dueDate.slice(0,10) }}</td><td>{{ states[record.state] }}</td>
           <td><button :disabled="pending" @click="draft=false; lineAction=undefined; load(page,record.id)">查看{{ record.number }}</button></td></tr>
       </tbody></table>
     </div>
@@ -151,14 +144,11 @@ onMounted(()=>load())
         </div>
       </section>
       <form v-if="lineAction" class="stack" @submit.prevent="act">
-        <label v-if="lineAction.kind==='release'">发布路线<select v-model="options.routeId" required><option value="" disabled>选择路线</option>
-          <option v-for="route in routes.filter(row=>row.materialId===lineAction?.line.materialId && row.state==='PUBLISHED')" :key="route.id" :value="route.id">第 {{ route.revision }} 版</option>
-        </select></label>
+        <CatalogSelect v-if="lineAction.kind==='release'" v-model="options.routeId" :factory-id="factoryId" path="/production/catalog/routes"
+          label="发布路线" :material-id="lineAction.line.materialId" published required @session-expired="emit('sessionExpired')" />
         <template v-else-if="lineAction.kind==='ship'">
-          <label>放行成品批<select v-model="options.balance" required><option value="" disabled>选择批次与库位</option>
-            <option v-for="lot in lots.filter(row=>row.materialCode===lineAction?.line.materialCode && row.available!=='0')"
-              :key="lot.lotId+lot.locationId" :value="lot.lotId+'|'+lot.locationId">{{ lot.lotNumber }} · {{ lot.locationCode }} · {{ lot.available }}</option>
-          </select></label>
+          <CatalogSelect v-model="options.balance" :factory-id="factoryId" path="/inventory/balances" label="放行成品批"
+            :work-id="lineAction.line.workId" required @session-expired="emit('sessionExpired')" />
           <label>发货数量<input v-model.trim="options.quantity" pattern="[1-9][0-9]{0,18}" required></label>
         </template>
         <label v-else>短交原因<textarea v-model.trim="options.reason" required maxlength="500"></textarea></label>

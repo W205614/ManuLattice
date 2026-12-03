@@ -20,8 +20,9 @@ class MasterController {
     @GetMapping("/{catalog:materials|warehouses|locations|suppliers}")
     Object catalog(@AuthenticationPrincipal(expression = "username") String actor, @PathVariable UUID factory,
                    @PathVariable MasterData.Catalog catalog, @RequestParam(defaultValue = "0") @Min(0) int offset,
-                   @RequestParam(defaultValue = "25") @Min(1) @Max(100) int size) {
-        return master.list(factory, UUID.fromString(actor), catalog, offset, size);
+                   @RequestParam(defaultValue = "25") @Min(1) @Max(100) int size,
+                   @RequestParam(defaultValue = "") @Size(max = 100) String q, @RequestParam(required = false) UUID id) {
+        return master.list(factory, UUID.fromString(actor), catalog, offset, size, q.strip(), id);
     }
 
     @PostMapping("/{catalog:materials|warehouses|locations|suppliers}")

@@ -47,6 +47,8 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
   const sales=await worker('web3-sales','SALES')
   const planner=await worker('web3-planner','PLANNER')
   const operator=await worker('web3-operator','OPERATOR')
+  const {factory:{timeZone}}=await get<{factory:{timeZone:string}}>(planner,'/workspace')
+  const factoryTime=new Intl.DateTimeFormat('sv-SE',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
   async function runInvestigation(page:Page, scenario:'DELIVERY'|'QUALITY', target:string) {
     await page.goto('/factories/'+factoryId+'/investigations?scenario='+scenario+'&target='+target)
     const started=Date.now()
@@ -75,6 +77,9 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
   const iqc=await post(buyer,'/master/specs',{materialId:raw.id,criteria:'钢坯来料标准'})
   await post(buyer,'/master/specs/'+iqc.id+'/publish',{version:1})
   const customer=await post(sales,'/production/catalog/customers',{code:'WEB3-CUST',name:'样板客户'})
+  for(let serial=1;serial<=101;serial++) {
+    await post(sales,'/production/catalog/customers',{code:`CATALOG-${String(serial).padStart(3,'0')}`,name:`合成目录客户 ${serial}`})
+  }
   const cut=await post(planner,'/production/catalog/operations',{code:'WEB3-CUT',name:'切割'})
   const bend=await post(planner,'/production/catalog/operations',{code:'WEB3-BEND',name:'折弯'})
   const shifts=Array.from({length:7},(_,index)=>({weekday:index+1,start:'00:00',end:'23:59'}))
@@ -92,11 +97,20 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
 
   await link(sales,'客户订单').click()
   await sales.getByRole('button',{name:'新建客户订单'}).click()
-  await sales.getByLabel('客户').selectOption(customer.id)
-  await sales.getByLabel('承诺日期').fill(new Date(Date.now()+5*86_400_000).toISOString().slice(0,10))
-  await sales.getByLabel('成品').selectOption(product.id)
+  const customerSelect=sales.getByRole('combobox',{name:'客户',exact:true})
+  await expect(customerSelect.locator('option')).toHaveCount(21)
+  await expect(customerSelect.getByRole('option',{name:/样板客户/})).toHaveCount(0)
+  await sales.getByRole('searchbox',{name:'搜索客户',exact:true}).fill('样板客户')
+  await sales.getByRole('button',{name:'查询客户',exact:true}).click()
+  await customerSelect.selectOption(customer.id)
+  const dueDate=new Date(Date.now()+5*86_400_000).toISOString().slice(0,10)
+  await sales.getByLabel('承诺日期').fill(dueDate)
+  await sales.getByRole('combobox',{name:'成品',exact:true}).selectOption(product.id)
   await sales.getByLabel('订单数量').fill('100')
   await sales.getByRole('button',{name:'保存客户订单'}).click()
+  await sales.getByRole('button',{name:'编辑订单草稿',exact:true}).click()
+  await expect(sales.getByLabel('承诺日期')).toHaveValue(dueDate)
+  await sales.getByRole('button',{name:'取消',exact:true}).click()
   await sales.getByRole('button',{name:'确认客户订单'}).click()
   await expect(sales.getByRole('heading',{name:/^SO-.*已确认$/})).toBeVisible()
   const [order]=await get<Row[]>(sales,'/sales-orders')
@@ -105,9 +119,9 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
   const [line]=detail.lines
   if(!line)throw new Error('Missing confirmed demand')
   await buyer.goto('/factories/'+factoryId+'/purchase?demandLine='+line.id)
-  await buyer.getByLabel('申请供应商').selectOption(supplier.id)
+  await buyer.getByRole('combobox',{name:'申请供应商',exact:true}).selectOption(supplier.id)
   await buyer.getByLabel('申请原因').fill('钢坯需求 100，加购 10')
-  await buyer.getByLabel('采购物料').selectOption(raw.id)
+  await buyer.getByRole('combobox',{name:'采购物料',exact:true}).selectOption(raw.id)
   await buyer.getByLabel('申请数量').fill('110')
   await buyer.getByLabel('单价').fill('5.00')
   await buyer.getByRole('button',{name:'保存采购申请'}).click()
@@ -132,6 +146,14 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     const report=rows.find(row=>row.supplierLot==='WEB3-RAW-'+index)
     if(!report)throw new Error('Missing inspection')
     parents.push(report.lotId)
+    if(index===0) {
+      await inspector.goto('/factories/'+factoryId)
+      const task=inspector.getByRole('list',{name:'待办与异常'}).getByRole('link',{name:new RegExp(report.number)})
+      await expect(task).toContainText('待录入检验')
+      expect((await buyer.request.get(base+'/work-queue')).status()).toBe(403)
+      await task.click()
+      await expect(inspector.getByLabel('检验详情')).toContainText(report.number)
+    }
     await post(inspector,'/inspections/'+report.id+'/submit',{version:1,released:good,isolated:bad,evidence:'合成来料证据'})
     await post(quality,'/inspections/'+report.id+'/approve',{version:2})
     const balances=await get<{lotId:string;onHand:string}[]>(warehouse,'/inventory/balances?state=RELEASED')
@@ -147,6 +169,14 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     const run=await post(planner,'/work-orders/'+work.id+'/executions',{version:index===0?1:4,quantity})
     const baseRun='/executions/'+run.id
     const readRun=()=>get<Run>(operator,baseRun)
+    if(index===0) {
+      const ready=await readRun()
+      await planner.goto('/factories/'+factoryId)
+      const task=planner.getByRole('list',{name:'待办与异常'}).getByRole('link',{name:new RegExp(ready.number)})
+      await expect(task).toContainText('待预约')
+      await task.click()
+      await expect(planner.getByLabel('执行批详情')).toContainText(ready.number)
+    }
     await post(warehouse,baseRun+'/reservations',{lines:[{lotId:rawLots[index],locationId:location.id,quantity}]})
     const [reservation]=(await readRun()).reservations
     if(!reservation)throw new Error('Missing material reservation')
@@ -157,8 +187,21 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     if(!first||!last||!issue)throw new Error('Missing process or material')
     async function operate(step:Row,deviceId:string,start:Date,firstStep=false) {
       const endpoint='/production-steps/'+step.id
-      const end=new Date(start.getTime()+Number(quantity)*60_000)
-      await post(planner,endpoint+'/book',{version:step.version,deviceId,start:start.toISOString(),end:end.toISOString()})
+      if(firstStep&&index===0) {
+        const {number}=await readRun()
+        await planner.getByRole('region',{name:'执行工序'}).getByRole('button',{name:'预约设备',exact:true}).first().click()
+        await planner.getByRole('button',{name:'手动选择时段',exact:true}).click()
+        await planner.getByRole('combobox',{name:'设备',exact:true}).selectOption(deviceId)
+        const minute=new Date(Math.floor(start.getTime()/60_000)*60_000)
+        await planner.getByLabel('预约开始',{exact:true}).fill(factoryTime.format(minute).replace(' ','T'))
+        await planner.getByLabel('预约结束',{exact:true}).fill(factoryTime.format(new Date(minute.getTime()+Number(quantity)*60_000)).replace(' ','T'))
+        await planner.getByRole('button',{name:'提交确认预约',exact:true}).click()
+        await expect(planner.getByLabel('执行批详情')).toContainText(number)
+        await expect(planner.getByRole('button',{name:'重排工序',exact:true})).toBeVisible()
+      } else {
+        const end=new Date(start.getTime()+Number(quantity)*60_000)
+        await post(planner,endpoint+'/book',{version:step.version,deviceId,start:start.toISOString(),end:end.toISOString()})
+      }
       await post(operator,endpoint+'/start',{version:step.version+1})
       if(firstStep)await post(operator,baseRun+'/issues/'+issue!.id+'/consume',{version:issue!.version,quantity})
       await post(operator,endpoint+'/report',{version:step.version+2,good:quantity,bad:'0'})
@@ -169,10 +212,14 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     if(!complete)throw new Error('Missing actual finish')
     await operate(last,bender.id,new Date(Date.parse(complete)+1))
     const ready=await readRun()
+    await operator.setViewportSize({width:390,height:844})
     await operator.goto('/factories/'+factoryId+'/production?work='+work.id)
     await operator.getByRole('button',{name:new RegExp('^查看'+ready.number)}).click()
+    const steps=operator.getByRole('region',{name:'执行工序'})
+    await expect(steps).toContainText('WEB3-BENDER')
+    expect(await steps.evaluate(element=>element.scrollWidth<=element.clientWidth)).toBe(true)
     await operator.getByRole('button',{name:'完工入待检',exact:true}).click()
-    await operator.getByLabel('成品库位').selectOption(location.id)
+    await operator.getByRole('combobox',{name:'成品库位',exact:true}).selectOption(location.id)
     await operator.getByRole('button',{name:'提交完工入待检',exact:true}).click()
     await expect(operator.getByRole('heading',{name:new RegExp('^'+ready.number+' .*已完工')})).toBeVisible()
     const finished=(await readRun()).finishedLotId
@@ -207,6 +254,27 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
   const reverse=await get<{nodes:{id:string}[]}>(warehouse,'/trace/shipment/'+shipments[1]+'?forward=false')
   expect(reverse.nodes.map(node=>node.id)).toContain(receipts[1])
   expect(reverse.nodes.map(node=>node.id)).not.toContain(receipts[0])
+  const deliveries=await get<{shipments:{id:string;number:string}[]}>(sales,'/sales-orders/'+order.id)
+  const firstNumber=deliveries.shipments.find(row=>row.id===shipments[0])!.number
+  const query=warehouse.getByLabel('单号、批号或对象 ID')
+  await query.fill(firstNumber)
+  await expect(trace).toBeHidden()
+  await warehouse.getByRole('button',{name:'查询追溯'}).click()
+  await expect(trace.getByRole('row').filter({hasText:'发货明细'})).toContainText('60')
+  await expect(warehouse.getByRole('heading',{name:`发货 ${firstNumber} · 反查来源`})).toBeVisible()
+  await query.fill('SHIP-MISSING')
+  await warehouse.getByRole('button',{name:'查询追溯'}).click()
+  await expect(warehouse.getByRole('alert')).toBeVisible()
+  await expect(trace).toBeHidden()
+  const {targetNumber}=await get<{targetNumber:string}>(inspector,'/trace/lot/'+rawLots[0])
+  await inspector.goto('/factories/'+factoryId+'/trace?type=lot&id='+rawLots[0])
+  const rawTrace=inspector.getByLabel('追溯结果').getByRole('row')
+    .filter({has:inspector.getByRole('rowheader',{name:'批次',exact:true})})
+    .filter({has:inspector.getByRole('cell',{name:targetNumber,exact:true})})
+  await rawTrace.getByText('查看追溯记录').click()
+  await rawTrace.getByRole('link',{name:`查看${targetNumber}处置`}).click()
+  await expect(inspector.getByRole('heading',{name:`${targetNumber} · 影响和处置记录`})).toBeVisible()
+  await expect(inspector.getByRole('button',{name:'再隔离批次',exact:true})).toBeVisible()
   if(process.env.MANULATTICE_E2E_AGENT) {
     const correction=await post(inspector,'/supplier-corrections',{
       lotId:parents[1],title:'合成整改调查',problem:'复核隔离批次的样板材料',

@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import type { Action } from '../types'
 import { states, useOperations } from '../operations/useOperations'
 
 const props = defineProps<{ factoryId: string; accountId: string; actions: Action[] }>()
 const emit = defineEmits<{ sessionExpired: [] }>()
+const route = useRoute()
 const { read, submit, loading, pending, problem, result } = useOperations(props.factoryId, () => emit('sessionExpired'), props.accountId)
 const base = '/lot-quality'
 const kinds = { REINSPECT: '复检', SCRAP: '报废', RETURN_SUPPLIER: '退供', REWORK: '返工' }
@@ -13,7 +15,7 @@ interface Lot { id: string; number: string; state: string; quantity: string; uni
   version: number; executionId?: string; supplierId?: string }
 interface Disposition { id: string; kind: Kind; state: string; version: number; quantity: string; reason: string;
   decisionReason?: string; incomingInspectionId?: string; finalInspectionId?: string; newExecutionId?: string }
-interface Detail { dispositions: Disposition[]; issues: { id: string; executionNumber: string; state: string; consumed: string; lineRemaining: string }[];
+interface Detail { lot: Lot; dispositions: Disposition[]; issues: { id: string; executionNumber: string; state: string; consumed: string; lineRemaining: string }[];
   shipments: { id: string; number: string; quantity: string }[] }
 const rows = ref<Lot[]>([])
 const active = ref<Lot>()
@@ -33,14 +35,15 @@ async function load(next = page.value, selected = active.value?.id) {
     selected ? get<Detail>(base + '/' + selected) : undefined]))
   if (fresh) {
     rows.value = fresh[0]
-    active.value = rows.value.find(row => row.id === selected) ?? (selected === active.value?.id ? active.value : undefined)
+    active.value = fresh[1]?.lot
     detail.value = fresh[1]
     page.value = next
   }
 }
 
 async function select(row: Lot) {
-  active.value = row
+  active.value = undefined
+  detail.value = undefined
   kind.value = 'REINSPECT'
   passed.value = true
   reason.value = ''
@@ -66,7 +69,15 @@ async function decide(action: string) {
   }
 }
 
-onMounted(() => void load())
+watch(() => route.query.lot, lot => {
+  active.value = undefined
+  detail.value = undefined
+  reason.value = ''
+  review.value = ''
+  kind.value = 'REINSPECT'
+  passed.value = true
+  void load(0, typeof lot === 'string' ? lot : undefined)
+}, { immediate: true })
 </script>
 
 <template>
@@ -75,7 +86,7 @@ onMounted(() => void load())
     <p v-if="problem" class="notice error" role="alert">{{ problem }}</p>
     <p v-if="result" class="notice success" role="status">{{ result }}</p>
     <label class="actions"><input v-model="showReleased" type="checkbox" @change="load(0)">查看已放行批次</label>
-    <div class="table-wrap"><table>
+    <div class="table-scroll" tabindex="0" aria-label="待处置批次"><table>
       <thead><tr><th>批次</th><th>物料</th><th>状态</th><th>在库量</th></tr></thead>
       <tbody><tr v-for="lot in rows" :key="lot.id">
         <th scope="row"><button @click="select(lot)">{{ lot.number }}</button></th>
@@ -89,6 +100,7 @@ onMounted(() => void load())
     </div>
     <template v-if="active && detail">
       <h3>{{ active.number }} · 影响和处置记录</h3>
+      <p>{{ active.materialCode }} · {{ states[active.state] }} · 在库 {{ active.quantity }} {{ active.unit }}</p>
       <div class="actions">
         <RouterLink :to="{ name: 'factory', params: { factoryId, section: 'trace' }, query: { type: 'lot', id: active.id } }">查看完整下游追溯</RouterLink>
         <RouterLink v-if="active.supplierId && actions.includes('CORRECTION_ENTRY')"

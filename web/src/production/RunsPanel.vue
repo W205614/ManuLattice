@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { Action } from '../types'
 import { states, useOperations } from '../operations/useOperations'
-import type { CatalogEntry,Document } from '../operations/useOperations'
+import type { Document } from '../operations/useOperations'
+import CatalogSelect from '../operations/CatalogSelect.vue'
 
-const props=defineProps<{factoryId:string;accountId:string;actions:Action[]}>()
+const props=defineProps<{factoryId:string;accountId:string;actions:Action[];timeZone:string}>()
 const emit=defineEmits<{sessionExpired:[]}>()
 const {read,submit,loading,pending,problem,result}=useOperations(props.factoryId,()=>emit('sessionExpired'),props.accountId)
 const planner=props.actions.includes('PRODUCTION_PLAN')
@@ -22,35 +23,47 @@ interface Issue {id:string;lotNumber:string;issued:string;consumed:string;return
 interface Run extends Document {target:string;produced:string;workId:string;finishedLotId?:string;finishedLotNumber?:string;reworkLotId?:string;reworkLotNumber?:string;
   demand:{code:string;required:string;lineSide:string;reserved:string;shortage:string}[];steps:Step[];
   reservations:Reservation[];issues:Issue[]}
-interface LotChoice {lotId:string;lotNumber:string;locationId:string;locationCode:string;materialCode:string;available:string}
 interface Candidate {deviceId:string;deviceCode:string;start:string;end:string}
 const works=ref<Work[]>([])
 const work=ref<Work>()
 const batches=ref<Run[]>([])
 const run=ref<Run>()
-const locations=ref<CatalogEntry[]>([])
-const devices=ref<CatalogEntry[]>([])
-const balances=ref<LotChoice[]>([])
 const candidates=ref<Candidate[]>([])
+const manualBooking=ref(false)
+const bookingChoice=ref('')
+const existingBooking=ref<Candidate>()
 const page=ref(0)
+const batchPage=ref(0)
+const commandForm=ref<HTMLFormElement>()
+const nextStep=computed(()=>run.value?.steps.find(step=>step.state!=='DONE'))
+const localTime=new Intl.DateTimeFormat('zh-CN',{timeZone:props.timeZone,dateStyle:'short',timeStyle:'short',hourCycle:'h23'})
 type Mode='new'|'reserve'|'issue'|'return'|'consume'|'book'|'report'|'complete'|'finish'
 const command=ref<{mode:Mode;id:string;version:number}>()
 const form=reactive({quantity:'',good:'',bad:'0',reason:'',locationId:'',deviceId:'',start:'',end:'',
   items:[] as {balance:string;quantity:string}[]})
 
-async function load(next=page.value,workId=work.value?.id,runId=run.value?.id) {
+async function load(next=page.value,workId=work.value?.id,runId=run.value?.id,nextBatchPage=batchPage.value) {
   const data=await read(get=>Promise.all([
     get<Work[]>('/work-orders?size=21&offset='+20*next),
-    workId?get<Run[]>('/work-orders/'+workId+'/executions?size=100'):[],
+    workId?get<Work>('/work-orders/'+workId):undefined,
+    workId?get<Run[]>('/work-orders/'+workId+'/executions?size=21&offset='+20*nextBatchPage):[],
     runId?get<Run>('/executions/'+runId):undefined,
-    operator?get<CatalogEntry[]>('/master/locations?size=100'):[],
-    planner?get<CatalogEntry[]>('/production/catalog/devices?size=100'):[],
-    warehouse?get<LotChoice[]>('/inventory/balances?state=RELEASED&size=100'):[],
   ]))
   if(!data) return
-  [works.value,batches.value,run.value,locations.value,devices.value,balances.value]=data
-  work.value=works.value.find(row=>row.id===workId)
+  const [listed, selected, executions, detail]=data
+  works.value=listed
+  work.value=selected
+  batches.value=executions
+  run.value=detail?.workId===selected?.id?detail:undefined
+  batchPage.value=nextBatchPage
   page.value=next
+}
+
+function openWork(id:string) {
+  command.value=undefined
+  work.value=undefined
+  run.value=undefined
+  void load(page.value,id,undefined,0)
 }
 
 function open(mode:Mode,id:string,version=0) {
@@ -62,9 +75,23 @@ function open(mode:Mode,id:string,version=0) {
 
 async function openBooking(step:Step) {
   open('book',step.id,step.version)
-  Object.assign(form,{deviceId:step.bookingDeviceId??'',start:step.bookingStart??'',end:step.bookingEnd??''})
+  manualBooking.value=false
+  existingBooking.value=step.bookingDeviceId && step.bookingDevice && step.bookingStart && step.bookingEnd
+    ? {deviceId:step.bookingDeviceId,deviceCode:step.bookingDevice,start:step.bookingStart,end:step.bookingEnd} : undefined
+  selectBooking(existingBooking.value?'current':'')
   const rows=await read(get=>get<Candidate[]>('/production-steps/'+step.id+'/candidates'))
-  if(rows) candidates.value=rows
+  if(rows && command.value?.id===step.id && command.value.mode==='book') candidates.value=rows
+}
+
+function selectBooking(choice:string) {
+  bookingChoice.value=choice
+  const selected=choice==='current'?existingBooking.value:choice?candidates.value[Number(choice)]:undefined
+  Object.assign(form,{deviceId:selected?.deviceId??'',start:selected?.start??'',end:selected?.end??''})
+}
+
+function switchBookingMode() {
+  manualBooking.value=!manualBooking.value
+  selectBooking(!manualBooking.value && existingBooking.value?'current':'')
 }
 
 async function apply() {
@@ -99,19 +126,25 @@ async function direct(path:string,version?:number) {
 const labels:Record<Mode,string>={new:'新建执行批',reserve:'整组预留',issue:'领料',return:'退料',consume:'实耗',book:'确认预约',
   report:'分次报工',complete:'完结工序',finish:'完工入待检'}
 
-onMounted(()=>load(0,typeof route.query.work==='string'?route.query.work:undefined))
+watch(()=>[route.query.work,route.query.run],([workId,runId])=>{
+  command.value=undefined
+  work.value=undefined
+  run.value=undefined
+  void load(0,typeof workId==='string'?workId:undefined,typeof runId==='string'?runId:undefined,0)
+},{immediate:true})
+watch(command, value => { if(value) commandForm.value?.focus() }, {flush:'post'})
 </script>
 
 <template>
   <section class="panel stack">
     <div class="panel-heading"><h2>工单与执行</h2><button :disabled="pending || loading" @click="load()">刷新</button></div>
-    <p v-if="problem" class="notice error" role="alert">{{ problem }}</p><p v-if="result" class="notice success" role="status">{{ result }}</p>
+    <p v-if="problem && !command" class="notice error" role="alert">{{ problem }}</p><p v-if="result" class="notice success" role="status">{{ result }}</p>
     <p v-if="loading" role="status">正在读取生产记录…</p>
-    <div v-else-if="works.length" class="table-scroll" tabindex="0" aria-label="工单列表">
+    <div v-else-if="works.length" class="table-scroll work-list" tabindex="0" aria-label="工单列表">
       <table><thead><tr><th>工单</th><th>产品</th><th>目标 / 占用</th><th>状态</th><th>操作</th></tr></thead>
         <tbody><tr v-for="entry in works.slice(0,20)" :key="entry.id"><th scope="row">{{ entry.number }}</th><td>{{ entry.materialCode }}</td>
           <td>{{ entry.target }} / {{ entry.allocated }}</td><td>{{ entry.state==='RELEASED'?'已下达':states[entry.state] }}</td>
-          <td><button :disabled="pending" @click="command=undefined;run=undefined;load(page,entry.id)">查看{{ entry.number }}</button></td>
+          <td><button :disabled="pending" @click="openWork(entry.id)">查看{{ entry.number }}</button></td>
         </tr></tbody></table>
     </div><p v-else>暂无工单。</p>
     <div v-if="page || works.length>20" class="actions"><button :disabled="!page || loading" @click="load(page-1)">上一页</button>
@@ -119,14 +152,49 @@ onMounted(()=>load(0,typeof route.query.work==='string'?route.query.work:undefin
     <section v-if="work" class="member-form stack">
       <h3>{{ work.number }} · BOM 第 {{ work.bomRevision }} 版 · 路线第 {{ work.routeRevision }} 版</h3>
       <div class="actions">
-        <button v-for="batch in batches" :key="batch.id" :disabled="pending" @click="command=undefined;load(page,work.id,batch.id)">
+        <button v-for="batch in batches.slice(0,20)" :key="batch.id" :disabled="pending" :aria-pressed="run?.id===batch.id"
+          @click="command=undefined;load(page,work.id,batch.id)">
           查看{{ batch.number }} · {{ batch.target }} 件</button>
         <button v-if="planner && work.state!=='CLOSED' && work.target!==work.allocated" class="primary" :disabled="pending"
           @click="open('new',work.id,work.version)">新建执行批</button>
       </div>
+      <div v-if="batchPage || batches.length>20" class="actions" aria-label="执行批翻页">
+        <button :disabled="!batchPage || loading" @click="load(page,work.id,run?.id,batchPage-1)">上一页执行批</button>
+        <button :disabled="batches.length<=20 || loading" @click="load(page,work.id,run?.id,batchPage+1)">下一页执行批</button>
+      </div>
     </section>
     <section v-if="run" class="member-form stack" aria-label="执行批详情">
       <h3>{{ run.number }} · {{ states[run.state] }} · {{ run.target }} 件</h3>
+      <section class="operations" aria-label="执行工序">
+        <h4>执行工序</h4>
+        <ol class="step-list">
+          <li v-for="step in run.steps" :key="step.id" :class="{'current-step': step.id===nextStep?.id && run.state!=='CANCELLED'}">
+            <div class="step-heading">
+              <strong>{{ step.position }} · {{ step.operationName }}</strong>
+              <span class="status" :class="{active: step.state==='RUNNING'}">{{ states[step.state] }}</span>
+            </div>
+            <dl class="step-facts">
+              <div v-if="step.bookingDevice && step.bookingStart && step.bookingEnd">
+                <dt>预约</dt><dd>{{ step.bookingDevice }} · {{ localTime.format(new Date(step.bookingStart)) }} 至 {{ localTime.format(new Date(step.bookingEnd)) }}</dd>
+              </div>
+              <div v-if="step.actualDevice"><dt>实际设备</dt><dd>{{ step.actualDevice }}</dd></div>
+              <div><dt>好品 / 废品</dt><dd>{{ step.good }} / {{ step.bad }}</dd></div>
+            </dl>
+            <div v-if="(step.state==='PLANNED' && run.state!=='CANCELLED' && (planner || (operator && step.id===nextStep?.id && step.bookingId))) || (operator && step.state==='RUNNING')" class="actions">
+              <template v-if="step.state==='PLANNED'">
+                <button v-if="planner" :disabled="pending" @click="openBooking(step)">{{ step.bookingId?'重排工序':'预约设备' }}</button>
+                <button v-if="planner && step.bookingId" :disabled="pending" @click="direct('/production-steps/'+step.id+'/cancel-booking',step.version)">撤销预约</button>
+                <button v-if="operator && step.id===nextStep?.id && step.bookingId" class="primary" :disabled="pending"
+                  @click="direct('/production-steps/'+step.id+'/start',step.version)">工序开工</button>
+              </template>
+              <template v-else>
+                <button class="primary" :disabled="pending" @click="open('report',step.id,step.version)">分次报工</button>
+                <button :disabled="pending" @click="open('complete',step.id,step.version)">完结工序</button>
+              </template>
+            </div>
+          </li>
+        </ol>
+      </section>
       <RouterLink v-if="run.finishedLotId && props.actions.includes('TRACE')" :to="{name:'factory',params:{factoryId,section:'trace'},query:{type:'lot',id:run.finishedLotId}}">{{ run.finishedLotNumber }}</RouterLink>
       <p v-if="run.reworkLotId">返工投入原成品批
         <RouterLink v-if="actions.includes('TRACE')" :to="{ name:'factory', params:{factoryId,section:'trace'}, query:{type:'lot',id:run.reworkLotId} }">{{ run.reworkLotNumber }}</RouterLink>
@@ -159,51 +227,44 @@ onMounted(()=>load(0,typeof route.query.work==='string'?route.query.work:undefin
               <button v-if="warehouse && row.remaining!=='0'" :disabled="pending" @click="open('return',row.id,row.version)">退料</button>
             </td></tr></tbody></table>
       </div>
-      <div class="table-scroll" tabindex="0" aria-label="执行工序"><table><thead><tr><th>工序</th><th>状态</th><th>预约与实际设备</th><th>好品 / 废品</th><th>操作</th></tr></thead><tbody>
-        <tr v-for="step in run.steps" :key="step.id"><th scope="row">{{ step.position }} · {{ step.operationName }}</th><td>{{ states[step.state] }}</td>
-          <td><div v-if="step.bookingDevice">{{ step.bookingDevice }} · {{ step.bookingStart }} 至 {{ step.bookingEnd }}</div>
-            <div v-if="step.actualDevice">实际设备 {{ step.actualDevice }}</div></td><td>{{ step.good }} / {{ step.bad }}</td>
-          <td class="actions">
-            <template v-if="step.state==='PLANNED' && run.state!=='CANCELLED'">
-              <button v-if="planner" :disabled="pending" @click="openBooking(step)">{{ step.bookingId?'重排工序':'预约设备' }}</button>
-              <button v-if="planner && step.bookingId" :disabled="pending" @click="direct('/production-steps/'+step.id+'/cancel-booking',step.version)">撤销预约</button>
-              <button v-if="operator && step.bookingId" :disabled="pending" @click="direct('/production-steps/'+step.id+'/start',step.version)">工序开工</button>
-            </template>
-            <template v-if="operator && step.state==='RUNNING'">
-              <button :disabled="pending" @click="open('report',step.id,step.version)">分次报工</button>
-              <button :disabled="pending" @click="open('complete',step.id,step.version)">完结工序</button>
-            </template>
-          </td>
-        </tr>
-      </tbody></table></div>
     </section>
-    <form v-if="command" class="member-form stack" @submit.prevent="apply">
+    <form v-if="command" ref="commandForm" class="member-form stack" tabindex="-1" @submit.prevent="apply">
       <h3>{{ labels[command.mode] }}</h3>
+      <p v-if="problem" role="alert" class="notice error">{{ problem }}</p>
       <fieldset v-if="command.mode==='reserve'" :disabled="pending" class="stack form-fields">
         <div v-for="(item,index) in form.items" :key="index" class="stack">
-          <label>可用原料批<select v-model="item.balance" required><option value="" disabled>选择批次</option>
-            <option v-for="lot in balances.filter(row=>row.available!=='0')" :key="lot.lotId+lot.locationId" :value="lot.lotId+'|'+lot.locationId">
-              {{ lot.lotNumber }} · {{ lot.materialCode }} · {{ lot.locationCode }} · {{ lot.available }}</option></select></label>
+          <CatalogSelect v-model="item.balance" :factory-id="factoryId" path="/inventory/balances" label="可用原料批" required @session-expired="emit('sessionExpired')" />
           <label>预留数量<input v-model.trim="item.quantity" pattern="[1-9][0-9]{0,18}" required></label>
           <button v-if="form.items.length>1" type="button" @click="form.items.splice(index,1)">移除预留行</button>
         </div>
         <button type="button" @click="form.items.push({balance:'',quantity:''})">添加预留行</button>
       </fieldset>
       <fieldset v-else-if="command.mode==='book'" class="form-fields" :disabled="pending">
-        <label>建议预约<select @change="Object.assign(form, candidates[Number(($event.target as HTMLSelectElement).value)])">
-          <option value="" disabled selected>选择建议或填写预约</option><option v-for="(entry,index) in candidates" :key="entry.deviceId+entry.start" :value="index">
-            {{ entry.deviceCode }} · {{ entry.start }} 至 {{ entry.end }}</option></select></label>
-        <label>设备<select v-model="form.deviceId" required><option value="" disabled>选择设备</option>
-          <option v-for="device in devices" :key="device.id" :value="device.id">{{ device.name }}</option></select></label>
-        <label>开始时间（含时区）<input v-model.trim="form.start" placeholder="2026-12-03T08:00:00+08:00" required></label>
-        <label>结束时间（含时区）<input v-model.trim="form.end" placeholder="2026-12-03T09:00:00+08:00" required></label>
+        <legend>预约以工厂时区 {{ timeZone }} 为准</legend>
+        <template v-if="manualBooking">
+          <CatalogSelect v-model="form.deviceId" :factory-id="factoryId" path="/production/catalog/devices" label="设备" required @session-expired="emit('sessionExpired')" />
+          <label>预约开始<input v-model="form.start" type="datetime-local" required></label>
+          <label>预约结束<input v-model="form.end" type="datetime-local" required></label>
+        </template>
+        <template v-else>
+          <label>建议时段<select :value="bookingChoice" required @change="selectBooking(($event.target as HTMLSelectElement).value)">
+            <option value="" disabled>选择时段</option>
+            <option v-if="existingBooking" value="current">现有预约 · {{ existingBooking.deviceCode }} · {{ localTime.format(new Date(existingBooking.start)) }} 至 {{ localTime.format(new Date(existingBooking.end)) }}</option>
+            <option v-for="(entry,index) in candidates" :key="entry.deviceId+entry.start" :value="String(index)">
+              {{ entry.deviceCode }} · {{ localTime.format(new Date(entry.start)) }} 至 {{ localTime.format(new Date(entry.end)) }}
+            </option>
+          </select></label>
+          <p v-if="loading" role="status">正在计算建议时段…</p>
+          <p v-else-if="!candidates.length && !existingBooking">暂无匹配时段。</p>
+        </template>
+        <div><button type="button" @click="switchBookingMode">{{ manualBooking ? '使用建议时段' : '手动选择时段' }}</button></div>
       </fieldset>
       <fieldset v-else class="form-fields" :disabled="pending">
         <template v-if="command.mode==='report'"><label>本次好品<input v-model.trim="form.good" pattern="0|[1-9][0-9]{0,18}" required></label>
           <label>本次废品<input v-model.trim="form.bad" pattern="0|[1-9][0-9]{0,18}" required></label></template>
         <template v-else-if="command.mode==='complete' || command.mode==='finish'">
-          <label v-if="command.mode==='finish'">成品库位<select v-model="form.locationId" required><option value="" disabled>选择库位</option>
-            <option v-for="location in locations" :key="location.id" :value="location.id">{{ location.code }} · {{ location.name }}</option></select></label>
+          <CatalogSelect v-if="command.mode==='finish'" v-model="form.locationId" :factory-id="factoryId" path="/master/locations"
+            label="成品库位" required @session-expired="emit('sessionExpired')" />
           <label>差异原因<textarea v-model.trim="form.reason" maxlength="500"></textarea></label>
         </template>
         <label v-else>数量<input v-model.trim="form.quantity" pattern="[1-9][0-9]{0,18}" required></label>
@@ -213,3 +274,20 @@ onMounted(()=>load(0,typeof route.query.work==='string'?route.query.work:undefin
     </form>
   </section>
 </template>
+
+<style scoped>
+.operations h4 { margin: 0 0 .6rem; }
+.step-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
+.step-list > li { display: grid; gap: .55rem; padding: .75rem; border: 1px solid var(--line); border-radius: .35rem; }
+.step-list > .current-step { border-inline-start: .25rem solid var(--green); }
+.step-heading, .step-facts { display: flex; flex-wrap: wrap; gap: .45rem 1rem; align-items: center; }
+.step-heading { justify-content: space-between; }
+.step-facts { margin: 0; font-size: .92rem; }
+.step-facts dt { color: var(--muted); }
+.step-facts dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 620px) {
+  .work-list table { min-width: 0; }
+  .work-list th, .work-list td { padding: .45rem .22rem; overflow-wrap: anywhere; }
+  .step-list button { min-height: 2.75rem; }
+}
+</style>

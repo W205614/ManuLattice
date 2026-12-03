@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { states, useOperations } from './useOperations'
-import type { CatalogEntry, Document } from './useOperations'
+import type { Document } from './useOperations'
+import CatalogSelect from './CatalogSelect.vue'
 import type { Action } from '../types'
 import { useRoute } from 'vue-router'
 
@@ -24,9 +25,6 @@ interface DraftLine { materialId: string; quantity: string; unitPrice: string }
 interface ReceiptLine { orderLineId: string; locationId: string; quantity: string; supplierLot: string }
 const rows = ref<Order[]>([])
 const detail = ref<Order>()
-const suppliers = ref<CatalogEntry[]>([])
-const materials = ref<CatalogEntry[]>([])
-const locations = ref<CatalogEntry[]>([])
 const page = ref(0)
 const pendingOnly = ref(canApprove && !canBuy)
 const visible = computed(() => rows.value.slice(0, 20))
@@ -40,21 +38,15 @@ const reasonAction = ref<{ path: string; version: number; label: string }>()
 async function reload(next = page.value) {
   const id = detail.value?.id
   const loaded = await read(async get => {
-    const [rows, current, suppliers, materials, locations] = await Promise.all([
+    const [rows, current] = await Promise.all([
       get<Order[]>(endpoint + '?size=21&offset=' + next * 20 + (pendingOnly.value ? '&pendingOnly=true' : '')),
       id ? get<Order>(endpoint + '/' + id) : undefined,
-      applications && canBuy ? get<CatalogEntry[]>('/master/suppliers?size=100') : [],
-      applications && canBuy ? get<CatalogEntry[]>('/master/materials?size=100') : [],
-      !applications && canReceive ? get<CatalogEntry[]>('/master/locations?size=100') : [],
     ])
-    return { rows, current, suppliers, materials, locations }
+    return { rows, current }
   })
   if (!loaded) return
   rows.value = loaded.rows
   detail.value = loaded.current
-  suppliers.value = loaded.suppliers
-  materials.value = loaded.materials
-  locations.value = loaded.locations
   page.value = next
 }
 
@@ -137,19 +129,13 @@ onMounted(async () => { await reload(); if (applications && canBuy && route.quer
     <form v-if="editing" class="member-form stack" @submit.prevent="save">
       <h3>{{ editorId ? '编辑采购申请' : '新建采购申请' }}</h3>
       <fieldset :disabled="pending" class="stack form-fields">
-        <label>申请供应商<select v-model="form.supplierId" required>
-          <option value="" disabled>选择供应商</option>
-          <option v-for="supplier in suppliers" :key="supplier.id" :value="supplier.id">{{ supplier.code }} · {{ supplier.name }}</option>
-        </select></label>
+        <CatalogSelect v-model="form.supplierId" :factory-id="factoryId" path="/master/suppliers" label="申请供应商" required @session-expired="emit('sessionExpired')" />
         <label>币种<input v-model.trim="form.currency" pattern="[A-Z]{3}" maxlength="3" required></label>
         <label>关联订单需求（可选）<input v-model.trim="form.demandLineId" maxlength="36"></label>
         <label>申请原因<textarea v-model.trim="form.reason" maxlength="500" required></textarea></label>
       </fieldset>
       <fieldset v-for="(line,index) in form.lines" :key="index" :disabled="pending" class="form-fields">
-        <label>采购物料<select v-model="line.materialId" required>
-          <option value="" disabled>选择物料</option>
-          <option v-for="material in materials" :key="material.id" :value="material.id">{{ material.code }} · {{ material.name }}</option>
-        </select></label>
+        <CatalogSelect v-model="line.materialId" :factory-id="factoryId" path="/master/materials" label="采购物料" required @session-expired="emit('sessionExpired')" />
         <label>申请数量<input v-model.trim="line.quantity" inputmode="numeric" pattern="[1-9][0-9]{0,18}" required></label>
         <label>单价<input v-model.trim="line.unitPrice" inputmode="decimal" maxlength="21" required></label>
         <button v-if="form.lines.length > 1" type="button" @click="form.lines.splice(index,1)">移除采购行</button>
@@ -221,10 +207,7 @@ onMounted(async () => { await reload(); if (applications && canBuy && route.quer
               {{ item.materialCode }} · 待收 {{ item.remaining }}
             </option>
           </select></label>
-          <label>收货库位<select v-model="line.locationId" required>
-            <option value="" disabled>选择库位</option>
-            <option v-for="location in locations" :key="location.id" :value="location.id">{{ location.code }} · {{ location.name }}</option>
-          </select></label>
+          <CatalogSelect v-model="line.locationId" :factory-id="factoryId" path="/master/locations" label="收货库位" required @session-expired="emit('sessionExpired')" />
           <label>供应商批号<input v-model.trim="line.supplierLot" maxlength="100" required></label>
           <label>到货数量<input v-model.trim="line.quantity" inputmode="numeric" pattern="[1-9][0-9]{0,18}" required></label>
           <button v-if="deliveries.length > 1" type="button" @click="deliveries.splice(index,1)">移除此到货行</button>

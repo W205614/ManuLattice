@@ -31,7 +31,8 @@ public class InventoryService {
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public List<Map<String,Object>> balances(UUID factory, UUID actor, String state, UUID location, int offset,int size) {
+    public List<Map<String,Object>> balances(UUID factory, UUID actor, String state, UUID location, int offset, int size,
+                                            String query, UUID work, UUID lot, boolean availableOnly) {
         access.require(factory,actor,false,WAREHOUSE,INVENTORY_APPROVER,PLANNER,QUALITY_INSPECTOR,QUALITY_APPROVER);
         return jdbc.queryForList("""
                 SELECT l.id AS "lotId", l.number AS "lotNumber", l.state,l.parent_id AS "parentId", m.code AS "materialCode",
@@ -41,8 +42,13 @@ public class InventoryService {
                 JOIN material m ON (l.factory_id,l.material_id)=(m.factory_id,m.id)
                 JOIN stock_location s ON (b.factory_id,b.location_id)=(s.factory_id,s.id)
                 WHERE b.factory_id=? AND (?::text IS NULL OR l.state=?) AND (?::uuid IS NULL OR b.location_id=?)
+                    AND l.id=coalesce(?,l.id) AND (NOT ? OR (l.state='RELEASED' AND b.on_hand>b.reserved))
+                    AND (?::uuid IS NULL OR EXISTS (SELECT 1 FROM execution_batch e
+                         WHERE (e.factory_id,e.id)=(l.factory_id,l.execution_id) AND e.work_order_id=?))
+                    AND (strpos(lower(l.number),lower(?))>0 OR strpos(lower(m.code),lower(?))>0
+                         OR strpos(lower(m.name),lower(?))>0 OR strpos(lower(s.code),lower(?))>0)
                 ORDER BY l.number,s.code,l.id,b.location_id LIMIT ? OFFSET ?
-                """,factory,state,state,location,location,size,offset);
+                """,factory,state,state,location,location,lot,availableOnly,work,work,query,query,query,query,size,offset);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

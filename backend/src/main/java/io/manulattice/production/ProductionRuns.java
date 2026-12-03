@@ -20,6 +20,14 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 class ProductionRuns {
+    private static final String WORKS = """
+            SELECT w.id,w.number,w.state,w.version,w.target::text,w.allocated::text,w.sales_line_id AS "salesLineId",
+                m.code AS "materialCode",b.revision AS "bomRevision",p.revision AS "routeRevision"
+            FROM work_order w JOIN material m ON (w.factory_id,w.material_id)=(m.factory_id,m.id)
+            JOIN bill_of_materials b ON (w.factory_id,w.bom_id)=(b.factory_id,b.id)
+            JOIN process_route p ON (w.factory_id,w.route_id)=(p.factory_id,p.id)
+            WHERE w.factory_id=?
+            """;
     private final JdbcTemplate jdbc;
     private final BusinessData data;
     private final FactoryAuthorization access;
@@ -35,14 +43,13 @@ class ProductionRuns {
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public List<Map<String,Object>> works(UUID factory,UUID actor,int offset,int size) {
         access.require(factory,actor,false,PLANNER,OPERATOR,WAREHOUSE,SALES,QUALITY_INSPECTOR,QUALITY_APPROVER);
-        return jdbc.queryForList("""
-                SELECT w.id,w.number,w.state,w.version,w.target::text,w.allocated::text,w.sales_line_id AS "salesLineId",
-                    m.code AS "materialCode",b.revision AS "bomRevision",p.revision AS "routeRevision"
-                FROM work_order w JOIN material m ON (w.factory_id,w.material_id)=(m.factory_id,m.id)
-                JOIN bill_of_materials b ON (w.factory_id,w.bom_id)=(b.factory_id,b.id)
-                JOIN process_route p ON (w.factory_id,w.route_id)=(p.factory_id,p.id)
-                WHERE w.factory_id=? ORDER BY w.number DESC,w.id LIMIT ? OFFSET ?
-                """,factory,size,offset);
+        return jdbc.queryForList(WORKS+"ORDER BY w.number DESC,w.id LIMIT ? OFFSET ?",factory,size,offset);
+    }
+
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Map<String,Object> work(UUID factory,UUID actor,UUID work) {
+        access.require(factory,actor,false,PLANNER,OPERATOR,WAREHOUSE,SALES,QUALITY_INSPECTOR,QUALITY_APPROVER);
+        return data.require(WORKS+"AND w.id=?",factory,work);
     }
 
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
