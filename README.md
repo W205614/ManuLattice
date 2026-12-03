@@ -1,12 +1,32 @@
 # ManuLattice
 
-ManuLattice 面向多工厂离散制造。工作台覆盖工厂成员授权、采购审批与收货、来料与过程检验、库存和批次、排产与执行、成品终检、隔离返工、供应商整改、设备维护、发货追溯和运营报表。一个账号可在不同工厂持有不同角色，服务端按当前工厂授权和供应商主体检查访问。
+ManuLattice 面向多工厂离散制造。采购、仓库、车间和质量岗位可以围绕同一订单办理收货、检验、领料、报工、放行和发货，并沿批次查出原料实耗、加工设备及交付去向。一个账号可在不同工厂持有不同角色，服务端按当前工厂授权和供应商主体检查访问。
 
-生产工作台接收客户订单、按发布 BOM 计算需求、确认设备预约、记录预留和线边实耗、办理报工与终检。仓管可按放行成品批分次发货，追溯页可以从发货明细回到执行工序、实际设备和来料收货，也可以从原料批查看后续产出和交付。
+工作台还涵盖采购审批、供应商整改、返工、设备维护和运营报表。
+
+- **体验已发布版本**使用 [v0.1.0 预构建镜像](#运行-v010)。
+- **体验新版岗位流程**从 [`main` 构建源码](#源码启动)。本页的新版工作台和窄屏工序截图来自独立的合成数据环境。
 
 ## 运行截图
 
-以下是 v0.1.0 使用同一张合成订单实跑的页面。样板厂分两批交付 60 件和 40 件。从第二笔发货反查，可以看到对应的执行批、原料实耗、切割和折弯设备，以及原始收货单。[端到端验收脚本](web/tests/production-delivery.spec.ts)
+### 主分支岗位工作台
+
+工作台按岗位和工厂显示待排产、待完工、待检验、到期未发或设备停机等事项，从待办可打开对应执行业务页面。车间的工序卡显示预约、实际设备和报工数量，计划员可以选建议时段或按工厂本地时间预约。
+
+![计划员工作台显示今日到期订单和待预约执行批](docs/screenshots/pilot-workbench.png)
+
+<details>
+<summary>查看 390 px 窄屏上的车间工序</summary>
+
+![窄屏执行批显示切割和折弯工序、预约时段、实际设备与好品废品](docs/screenshots/pilot-mobile-operation.png)
+
+</details>
+
+采购、库存和生产表单支持目录搜索与分页。追溯接受发货单号和批号等业务编号，查询失败会清除结果区域，质量岗可从结果打开对应批次的处置页。[源码业务验收](web/tests/production-delivery.spec.ts)
+
+### v0.1.0 样板订单
+
+以下页面使用已发布的 v0.1.0 和同一张合成订单。样板厂分两批交付 60 件和 40 件。从第二笔发货反查，可以看到对应的执行批、原料实耗、切割和折弯设备，以及原始收货单。
 
 ![批次追溯页从第二笔 40 件发货反查执行批、加工设备、实耗原料和收货单](docs/screenshots/shipment-trace.png)
 
@@ -53,7 +73,14 @@ docker compose -f compose.yaml -f compose.images.yaml run --rm --no-deps bootstr
 
 ## 源码启动
 
-将 `.env.example` 复制为 `.local/source.env`，设置宿主机凭据目录和独立的 Web 端口，例如 `8086`。源码实例使用项目名 `manulattice-source-dev`。
+使用主分支源码构建 API 和 Web 镜像。已有 v0.1.0 检出时，可以为源码开发单独获取一个目录。
+
+```sh
+git clone --branch main https://github.com/W205614/ManuLattice.git ManuLattice-source
+cd ManuLattice-source
+```
+
+在源码目录下创建 `.local`，将 `.env.example` 复制为 `.local/source.env`。按[镜像安装步骤](#运行-v010)准备独立的凭据目录，设置 `MANULATTICE_SECRET_DIR` 和 `MANULATTICE_PORT`，例如 `8086`。项目名 `manulattice-source-dev` 用于区分独立的服务和数据库卷。
 
 ```sh
 docker compose --env-file .local/source.env -p manulattice-source-dev -f compose.yaml -f compose.source.yaml build api web
@@ -82,6 +109,16 @@ docker compose -f compose.yaml -f compose.images.yaml -f compose.agent.yaml up -
 
 质量岗可从隔离批次发起质量调查，计划岗可在订单行上解释交期风险。助手从现有授权业务记录取证，界面保留事实和来源版本。关闭助手或遇到超时时，原工作台仍可查阅和办理业务。Python 服务使用内部网络，模型只接收该次调查允许的字段。
 
+## 架构与使用范围
+
+| 组件 | 职责 |
+| --- | --- |
+| [Vue 工作台](web/) | 按工厂和岗位提供业务列表、待办、单据及追溯入口，通过同源代理访问 API |
+| [Spring Boot 与 PostgreSQL](backend/) | 校验角色、厂级授权和审批职责。在业务事务中写入单据状态、库存流水和审计，通过 Flyway 管理迁移 |
+| [FastAPI 调查助手](agent/) | 根据已授权的业务证据辅助解释质量和交期问题。批次放行、库存和设备操作由授权岗位办理 |
+
+当前适用于本地开发、非生产演示和合成数据验收。现有质量业务包含隔离、复检和处置记录。后续工作包括跨岗位召回分派与结案、真实 ERP 对账和工厂现场运行验收。
+
 ## 合成订单样板
 
 在采购岗位录入物料、库位、供应商和来料规格。发布规格后，采购员提交申请，采购审批员使用独立账号批准，采购员生成并发送订单。仓管分别登记 60 件与 50 件到货，质检员提交结果，质量审批员分别放行 60 件和 40 件。库存工作台由此显示 100 件可用与 10 件隔离。需要办调拨或盘点时，从已放行余额进入操作，并在流水中查看来源。
@@ -107,4 +144,4 @@ Windows 下可用 `mvnw.cmd` 和 `npm.cmd` 执行相同检查。Maven 集成测�
 
 `node ops/verify-source.mjs --agent-stub` 在隔离环境运行受控模型替身和两条调查流程。取得模型授权并配置上述模型变量后，`node ops/verify-source.mjs --agent-model` 使用同一套合成业务样板各执行一次真实模型请求。
 
-项目使用 [MIT 许可证](LICENSE)。
+参与方式见[开发贡献指南](CONTRIBUTING.md)，安全问题请按[报告流程](SECURITY.md)提交。项目使用 [MIT 许可证](LICENSE)，第三方组件的许可见[第三方说明](THIRD_PARTY.md)。
