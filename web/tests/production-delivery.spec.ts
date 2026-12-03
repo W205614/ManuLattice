@@ -47,6 +47,25 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
   const sales=await worker('web3-sales','SALES')
   const planner=await worker('web3-planner','PLANNER')
   const operator=await worker('web3-operator','OPERATOR')
+  async function runInvestigation(page:Page, scenario:'DELIVERY'|'QUALITY', target:string) {
+    await page.goto('/factories/'+factoryId+'/investigations?scenario='+scenario+'&target='+target)
+    const started=Date.now()
+    const pending=page.waitForResponse(response=>response.url().endsWith('/investigations')&&response.request().method()==='POST')
+    await page.getByRole('button',{name:'发起调查',exact:true}).click()
+    const response=await pending
+    const result=await response.json()
+    expect(response.status()).toBe(200)
+    expect(result.status).toBe('COMPLETED')
+    await expect(page.getByRole('heading',{name:'已确认事实',exact:true})).toBeVisible({timeout:25000})
+    console.log(scenario+' '+process.env.MANULATTICE_E2E_AGENT+' '+JSON.stringify({
+      investigationId:result.investigationId,inputTokens:result.usage.inputTokens,
+      outputTokens:result.usage.outputTokens,milliseconds:Date.now()-started,
+    }))
+    for (const reference of await page.getByRole('link',{name:'查看授权业务记录'}).all()) {
+      const address=await reference.getAttribute('href')
+      expect((await page.request.get(address!)).status()).toBe(200)
+    }
+  }
   function link(page:Page,name:string){return page.getByRole('navigation',{name:'工厂应用'}).getByRole('link',{name,exact:true})}
   const raw=await post(buyer,'/master/materials',{code:'WEB3-STEEL',name:'钢坯',unit:'件'})
   const product=await post(buyer,'/master/materials',{code:'WEB3-BRACKET',name:'支架',unit:'件'})
@@ -103,13 +122,15 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
   if(!purchaseLine)throw new Error('Missing purchase line')
   const rawLots:string[]=[]
   const receipts:string[]=[]
-  for(const [index,amount,good,bad] of [[0,'60','60','0'],[1,'50','40','10']] as const) {
+  const parents:string[]=[]
+  async function receivePart(index:number,amount:string,good:string,bad:string) {
     const {id:receipt}=await post(warehouse,'/purchase-orders/'+po+'/receipts',{version:index+2,
       lines:[{orderLineId:purchaseLine.id,locationId:location.id,supplierLot:'WEB3-RAW-'+index,quantity:amount}]})
     receipts.push(receipt)
-    const rows=await get<(Row&{supplierLot:string})[]>(inspector,'/inspections')
+    const rows=await get<(Row&{supplierLot:string;lotId:string})[]>(inspector,'/inspections')
     const report=rows.find(row=>row.supplierLot==='WEB3-RAW-'+index)
     if(!report)throw new Error('Missing inspection')
+    parents.push(report.lotId)
     await post(inspector,'/inspections/'+report.id+'/submit',{version:1,released:good,isolated:bad,evidence:'合成来料证据'})
     await post(quality,'/inspections/'+report.id+'/approve',{version:2})
     const balances=await get<{lotId:string;onHand:string}[]>(warehouse,'/inventory/balances?state=RELEASED')
@@ -117,6 +138,7 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     if(!lot)throw new Error('Missing released raw lot')
     rawLots.push(lot.lotId)
   }
+  await receivePart(0,'60','60','0')
 
   const work=await post(planner,'/sales-lines/'+line.id+'/work-order',{version:line.version,routeId:route.id})
   const shipments:string[]=[]
@@ -161,6 +183,14 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     const shipment=await post(warehouse,'/sales-lines/'+line.id+'/shipments',
       {version:line.version+index,lines:[{lotId:finished,locationId:location.id,quantity}]})
     shipments.push(shipment.id)
+    if(index===0) {
+      if(process.env.MANULATTICE_E2E_AGENT) {
+        await runInvestigation(planner,'DELIVERY',line.id)
+        await expect(planner.getByText(/已发 60；待发 40.*尚未超过承诺日/).first()).toBeVisible()
+        await expect(planner.getByText(/缺料 40/).first()).toBeVisible()
+      }
+      await receivePart(1,'50','40','10')
+    }
   }
   await sales.reload()
   await sales.getByRole('button',{name:new RegExp('^查看'+order.number)}).click()
@@ -176,4 +206,21 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
   const reverse=await get<{nodes:{id:string}[]}>(warehouse,'/trace/shipment/'+shipments[1]+'?forward=false')
   expect(reverse.nodes.map(node=>node.id)).toContain(receipts[1])
   expect(reverse.nodes.map(node=>node.id)).not.toContain(receipts[0])
+  if(process.env.MANULATTICE_E2E_AGENT) {
+    const correction=await post(inspector,'/supplier-corrections',{
+      lotId:parents[1],title:'合成整改调查',problem:'复核隔离批次的样板材料',
+    })
+    const csrf=await (await inspector.request.get('/api/v1/session/csrf')).json()
+    const uploaded=await inspector.request.post(base+'/supplier-corrections/'+correction.id+'/attachments',{
+      headers:{[csrf.headerName]:csrf.token,'Idempotency-Key':crypto.randomUUID()},
+      multipart:{version:'1',share:'false',allowModel:'true',file:{
+        name:'合成抽检记录.txt',mimeType:'text/plain',buffer:Buffer.from('合成材料。第二笔收货包含 10 件隔离样品，建议复核留样。'),
+      }},
+    })
+    expect(uploaded.status(),await uploaded.text()).toBe(200)
+    await post(inspector,'/supplier-corrections/'+correction.id+'/publish',{version:2})
+    await runInvestigation(inspector,'QUALITY',parents[1]!)
+    await expect(inspector.getByText(/相关成品 40 件，已发货 40 件，追溯范围内隔离在库 10 件/)).toBeVisible()
+    await expect(inspector.getByText(/获准用于本次调查的整改 TXT 摘录/)).toBeVisible()
+  }
 })

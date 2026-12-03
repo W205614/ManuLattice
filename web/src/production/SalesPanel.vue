@@ -145,6 +145,7 @@ onMounted(()=>load())
           <button v-if="planner && !line.workId" class="primary" :disabled="pending" @click="open('release',line)">下达工单</button>
           <RouterLink v-if="line.workId && (planner || warehouse)" :to="{ name:'factory', params:{factoryId,section:'production'}, query:{work:line.workId} }">查看关联工单</RouterLink>
           <RouterLink v-if="buyer" :to="{name:'factory',params:{factoryId,section:'purchase'},query:{demandLine:line.id}}">引用需求申请采购</RouterLink>
+          <RouterLink v-if="actions.includes('DELIVERY_INVESTIGATION')" :to="{name:'factory',params:{factoryId,section:'investigations'},query:{scenario:'DELIVERY',target:line.id}}">解释交期风险</RouterLink>
           <button v-if="warehouse && line.workId && line.quantity!==line.shipped" :disabled="pending" @click="open('ship',line)">登记发货</button>
           <button v-if="sales && line.quantity!==line.shipped" :disabled="pending" @click="open('close',line)">短交关闭</button>
         </div>

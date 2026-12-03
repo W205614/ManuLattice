@@ -13,7 +13,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
-class ManufacturingTrace {
+public class ManufacturingTrace {
     private final JdbcTemplate jdbc;
     private final BusinessData data;
     private final FactoryAuthorization access;
@@ -22,7 +22,7 @@ class ManufacturingTrace {
         this.jdbc=jdbc;this.data=data;this.access=access;
     }
 
-    enum Target {
+    public enum Target {
         lot("stock_lot"), receipt("goods_receipt"), shipment("shipment"), execution("execution_batch");
         final String table;
         Target(String table) { this.table=table; }
@@ -60,20 +60,21 @@ class ManufacturingTrace {
                 display AS (
                     SELECT k.kind,k.id,l.number,l.state,
                         (SELECT coalesce(sum(b.on_hand),0)::text FROM stock_balance b WHERE (b.factory_id,b.lot_id)=(l.factory_id,l.id)) AS quantity,
-                        l.parent_id AS related_id,m.unit,r.quantity::text AS "sourceQuantity"
+                        l.parent_id AS related_id,m.unit,r.quantity::text AS "sourceQuantity",e.produced::text AS "producedQuantity",l.version::text AS version
                     FROM reached k JOIN stock_lot l ON k.id=l.id
                         JOIN material m ON (l.factory_id,l.material_id)=(m.factory_id,m.id)
                         LEFT JOIN goods_receipt_line r ON (l.factory_id,l.receipt_line_id)=(r.factory_id,r.id)
+                        LEFT JOIN execution_batch e ON (l.factory_id,l.execution_id)=(e.factory_id,e.id)
                         JOIN scope ON scope.factory_id=l.factory_id WHERE k.kind='lot'
-                    UNION ALL SELECT k.kind,k.id,r.number,NULL,NULL,NULL,NULL,NULL FROM reached k JOIN goods_receipt r ON k.id=r.id
+                    UNION ALL SELECT k.kind,k.id,r.number,NULL,NULL,NULL,NULL,NULL,NULL,r.version::text FROM reached k JOIN goods_receipt r ON k.id=r.id
                         JOIN scope USING(factory_id) WHERE k.kind='receipt'
-                    UNION ALL SELECT k.kind,k.id,p.number,p.state,NULL,NULL,NULL,NULL FROM reached k JOIN purchase_order p ON k.id=p.id
+                    UNION ALL SELECT k.kind,k.id,p.number,p.state,NULL,NULL,NULL,NULL,NULL,p.version::text FROM reached k JOIN purchase_order p ON k.id=p.id
                         JOIN scope USING(factory_id) WHERE k.kind='purchase'
-                    UNION ALL SELECT k.kind,k.id,e.number,e.state,e.produced::text,e.work_order_id,NULL,NULL FROM reached k JOIN execution_batch e ON k.id=e.id
+                    UNION ALL SELECT k.kind,k.id,e.number,e.state,e.produced::text,e.work_order_id,NULL,NULL,NULL,e.version::text FROM reached k JOIN execution_batch e ON k.id=e.id
                         JOIN scope USING(factory_id) WHERE k.kind='execution'
-                    UNION ALL SELECT k.kind,k.id,s.number,NULL,NULL,s.order_line_id,NULL,NULL FROM reached k JOIN shipment s ON k.id=s.id
+                    UNION ALL SELECT k.kind,k.id,s.number,NULL,NULL,s.order_line_id,NULL,NULL,NULL,'1' FROM reached k JOIN shipment s ON k.id=s.id
                         JOIN scope USING(factory_id) WHERE k.kind='shipment'
-                    UNION ALL SELECT k.kind,k.id,s.number,NULL,l.quantity::text,s.id,m.unit,NULL
+                    UNION ALL SELECT k.kind,k.id,s.number,NULL,l.quantity::text,s.id,m.unit,NULL,NULL,'1'
                         FROM reached k JOIN shipment_line l ON k.id=l.id
                         JOIN shipment s ON (l.factory_id,l.shipment_id)=(s.factory_id,s.id)
                         JOIN stock_lot b ON (l.factory_id,l.lot_id)=(b.factory_id,b.id)
@@ -81,7 +82,7 @@ class ManufacturingTrace {
                         JOIN scope ON scope.factory_id=l.factory_id
                         WHERE k.kind='shipmentLine'
                 )
-                SELECT kind,id,number,state,quantity,related_id AS "relatedId",unit,"sourceQuantity"
+                SELECT kind,id,number,state,quantity,related_id AS "relatedId",unit,"sourceQuantity","producedQuantity",version
                 FROM display ORDER BY kind,number,id LIMIT ? OFFSET ?
                 """,factory,forward,target.name(),id,size+1,offset);
         boolean more=nodes.size()>size;

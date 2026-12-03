@@ -22,6 +22,23 @@ docker compose -f compose.yaml -f compose.source.yaml run --rm --no-deps bootstr
 
 当前交付为源码。 `compose.images.yaml` 用于指定通过验收的 API 和 Web 镜像引用。
 
+## 只读调查助手
+
+基础部署默认关闭调查服务。启用前，在宿主机的受限目录准备一份至少 24 字符的内部服务令牌和一份模型服务密钥。设置以下变量的本机值。
+
+| 变量 | 用途 |
+| --- | --- |
+| `MANULATTICE_AGENT_TOKEN_FILE` | 内部服务令牌文件路径，只有 Java 和 Python 挂载 |
+| `MANULATTICE_MODEL_KEY_FILE` | 模型密钥文件路径，只有 Python 挂载 |
+| `MANULATTICE_MODEL_ENDPOINT` | 预先配置的 Chat Completions 完整地址 |
+| `MANULATTICE_MODEL_NAME` | 模型标识 |
+
+```sh
+docker compose -f compose.yaml -f compose.source.yaml -f compose.agent.yaml -f compose.agent.source.yaml up -d --build --wait
+```
+
+质量岗可从隔离批次发起质量调查，计划岗可在订单行上解释交期风险。助手从现有授权业务记录取证，界面保留事实和来源版本。关闭助手或遇到超时时，原工作台仍可查阅和办理业务。Python 服务使用内部网络，模型只接收该次调查允许的字段。
+
 在采购岗位录入物料、库位、供应商和来料规格。发布规格后，采购员提交申请，采购审批员使用独立账号批准，采购员生成并发送订单。仓管分别登记 60 件与 50 件到货，质检员提交结果，质量审批员分别放行 60 件和 40 件。库存工作台由此显示 100 件可用与 10 件隔离。需要办调拨或盘点时，从已放行余额进入操作，并在流水中查看来源。
 
 ## 开发检查
@@ -40,5 +57,7 @@ node ops/verify-source.mjs
 ```
 
 Windows 下可用 `mvnw.cmd` 和 `npm.cmd` 执行相同检查。Maven 集成测试使用 Testcontainers 启动临时 PostgreSQL。验证脚本使用独立 Compose 项目、空卷、随机本机端口和临时凭据，运行后停止该项目并保留验证卷。脚本的输出会记录项目名。
+
+`node ops/verify-source.mjs --agent-stub` 在隔离环境运行受控模型替身和两条调查流程。取得模型授权并配置上述模型变量后，`node ops/verify-source.mjs --agent-model` 使用同一套合成业务样板各执行一次真实模型请求。
 
 项目使用 [MIT 许可证](LICENSE)。

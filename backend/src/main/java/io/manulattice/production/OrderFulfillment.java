@@ -24,7 +24,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
-class OrderFulfillment {
+public class OrderFulfillment {
     private final JdbcTemplate jdbc;
     private final BusinessData data;
     private final FactoryAuthorization access;
@@ -236,7 +236,7 @@ class OrderFulfillment {
         });
     }
 
-    List<Map<String,Object>> demand(UUID factory, UUID bom, long target, UUID execution) {
+    public List<Map<String,Object>> demand(UUID factory, UUID bom, long target, UUID execution) {
         var components=jdbc.queryForList("""
                 SELECT c.material_id,m.code,m.unit,c.units,
                    (SELECT coalesce(sum(b.on_hand-b.reserved),0) FROM stock_balance b

@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -40,6 +40,27 @@ const env = {
   MANULATTICE_WEB_IMAGE: `manulattice-web:${project}`,
 }
 const composeArgs = ['compose', '--project-name', project, '-f', 'compose.yaml', '-f', 'compose.source.yaml']
+const agentMode = process.argv[2]
+assert.ok(!agentMode || ['--agent-stub', '--agent-model'].includes(agentMode), 'Unknown source verification mode')
+if (agentMode) {
+  const token = join(secrets, 'agent-token')
+  writeFileSync(token, randomBytes(32).toString('base64url'), { mode: 0o444 })
+  env.MANULATTICE_AGENT_TOKEN_FILE = token
+  env.MANULATTICE_AGENT_IMAGE = `manulattice-agent:${project}`
+  composeArgs.push('-f', 'compose.agent.yaml', '-f', 'compose.agent.source.yaml')
+  if (agentMode === '--agent-stub') {
+    const key = join(secrets, 'model-key')
+    writeFileSync(key, 'isolated-synthetic-provider-token', { mode: 0o444 })
+    env.MANULATTICE_MODEL_KEY_FILE = key
+    env.MANULATTICE_MODEL_ENDPOINT = 'http://model-fixture:8001/v1/chat/completions'
+    env.MANULATTICE_MODEL_NAME = 'synthetic-model'
+    composeArgs.push('-f', 'ops/compose.agent.fixture.yaml')
+  } else {
+    assert.ok(env.MANULATTICE_MODEL_ENDPOINT && env.MANULATTICE_MODEL_NAME &&
+      env.MANULATTICE_MODEL_KEY_FILE && statSync(env.MANULATTICE_MODEL_KEY_FILE).isFile(),
+    'Configure the model endpoint, model name and approved key file for real acceptance')
+  }
+}
 
 function docker(args, { capture = false, environment = env, expectedFailure = false } = {}) {
   const result = spawnSync('docker', args, {
@@ -67,7 +88,7 @@ const url = 'http://127.0.0.1:' + port
 console.log(`Isolated project ${project}; environment ${url}`)
 let stackStarted = false
 try {
-  compose(['build', 'api', 'web'])
+  compose(['build', 'api', 'web', ...(agentMode ? ['agent'] : [])])
   stackStarted = true
   compose(['up', '-d', '--wait', '--wait-timeout', '180'])
   const web = compose(['ps', '-q', 'web'], { capture: true }).trim()
@@ -107,6 +128,7 @@ try {
       ...process.env,
       MANULATTICE_E2E_URL: url,
       MANULATTICE_E2E_ADMIN_PASSWORD: values['bootstrap-password'],
+      MANULATTICE_E2E_AGENT: agentMode === '--agent-model' ? 'real' : agentMode === '--agent-stub' ? 'stub' : '',
     },
   })
   if (browser.error) throw browser.error

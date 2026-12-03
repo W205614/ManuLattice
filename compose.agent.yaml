@@ -1,0 +1,34 @@
+services:
+  api:
+    environment:
+      AGENT_ENABLED: "true"
+      AGENT_ENDPOINT: http://agent:8090/investigate
+    secrets:
+      - source: investigation_token
+        target: agent.token
+    networks:
+      - investigation
+  agent:
+    image: "${MANULATTICE_AGENT_IMAGE:-manulattice-agent:local}"
+    environment:
+      MODEL_ENDPOINT: "${MANULATTICE_MODEL_ENDPOINT:?Set the model chat completions endpoint}"
+      MODEL_NAME: "${MANULATTICE_MODEL_NAME:?Set the model name}"
+    secrets:
+      - source: investigation_token
+        target: agent.token
+      - source: investigation_model_key
+        target: model.key
+    networks:
+      investigation:
+      agent_egress:
+
+networks:
+  investigation:
+    internal: true
+  agent_egress:
+
+secrets:
+  investigation_token:
+    file: "${MANULATTICE_AGENT_TOKEN_FILE:?Set the investigation service token file path}"
+  investigation_model_key:
+    file: "${MANULATTICE_MODEL_KEY_FILE:?Set the model key file path}"

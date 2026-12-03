@@ -1,0 +1,4 @@
+services:
+  agent:
+    build:
+      context: ./agent

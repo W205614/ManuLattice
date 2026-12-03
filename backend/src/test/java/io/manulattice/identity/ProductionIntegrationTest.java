@@ -10,6 +10,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -21,10 +24,12 @@ class ProductionIntegrationTest {
     private static Browser buyer, purchaseApproval, warehouse, inspector, qualityApproval, sales, planner, operator, maintainer, analyst;
     private static Browser admin;
     private static String zone;
+    private static ModelFixture model;
 
     @BeforeAll
     static void prepare() throws Exception {
-        IdentityIntegrationTest.start();
+        model=new ModelFixture();
+        IdentityIntegrationTest.start(model.configuration());
         int offset=12-OffsetDateTime.now(ZoneOffset.UTC).getHour();
         zone=offset==0?"UTC":"Etc/GMT"+(offset>0?"-":"+")+Math.abs(offset);
         factory="/api/v1/factories/"+bootstrapFixture("manufacture","生产样板厂",zone,"manufacture-admin");
@@ -43,7 +48,11 @@ class ProductionIntegrationTest {
 
     @AfterAll
     static void stop() {
-        IdentityIntegrationTest.stop();
+        try {
+            IdentityIntegrationTest.stop();
+        } finally {
+            if(model!=null) model.close();
+        }
     }
 
     @Test
@@ -113,6 +122,9 @@ class ProductionIntegrationTest {
         String shipA=command(warehouse,"/sales-lines/"+line+"/shipments",shipment(2,finishedA,location,"60"));
         assertThat(shipA).isNotBlank();
         assertThat(details(sales,"/sales-orders/"+order).get("state").asString()).isEqualTo("PARTIAL");
+        var explanation=investigate(planner,"DELIVERY",line);
+        assertThat(explanation.get("status").asString()).isEqualTo("COMPLETED");
+        assertThat(explanation.get("facts").findValuesAsString("text").toString()).contains("已发 60","待发 40","缺料 40","尚未超过承诺日");
 
         var cutB=step(second,0);
         book(cutB,firstDevice,OffsetDateTime.now(ZoneOffset.UTC).minusSeconds(1),40);
@@ -130,7 +142,28 @@ class ProductionIntegrationTest {
         processSecond(second,secondDevice,"40");
         String finishedB=finish(second,location);
         approveFinished(second,true);
-        String shipB=command(warehouse,"/sales-lines/"+line+"/shipments",shipment(3,finishedB,location,"40"));
+        var captured=new CountDownLatch(1);
+        var resume=new CountDownLatch(1);
+        model.response=input->{
+            assertThat(input.get("facts").findValuesAsString("text").toString()).contains("已发 60","待发 40");
+            captured.countDown();
+            await(resume);
+            return ModelFixture.complete(input);
+        };
+        String shipB;
+        try {
+            var session=loginFixture("manufacturing-planner",false);
+            var duringShipment=CompletableFuture.supplyAsync(()->investigate(session,"DELIVERY",line));
+            await(captured);
+            shipB=command(warehouse,"/sales-lines/"+line+"/shipments",shipment(3,finishedB,location,"40"));
+            resume.countDown();
+            var stale=duringShipment.join();
+            assertThat(stale.get("status").asString()).isEqualTo("STALE");
+            assertThat(stale.get("facts").size()).isZero();
+        } finally {
+            resume.countDown();
+            model.response=ModelFixture::complete;
+        }
         assertThat(details(sales,"/sales-orders/"+order).get("state").asString()).isEqualTo("SHIPPED");
         assertThat(find(details(planner,"/work-orders?size=100"),"id",work).get("state").asString()).isEqualTo("CLOSED");
 
@@ -145,10 +178,73 @@ class ProductionIntegrationTest {
         assertThat(held.get("sourceQuantity").asString()).isEqualTo("50");
         var isolatedTrace=details(warehouse,"/trace/lot/"+id(held)).get("nodes");
         assertThat(isolatedTrace.findValuesAsString("id")).containsExactly(id(held));
+        var quality=investigate(inspector,"QUALITY",id(find(forward,"state","SPLIT")));
+        assertThat(quality.get("status").asString()).isEqualTo("COMPLETED");
+        assertThat(quality.get("facts").findValuesAsString("text").toString()).contains("相关成品 40 件","已发货 40 件","隔离在库 10 件");
+        var isolated=investigate(inspector,"QUALITY",id(held));
+        assertThat(isolated.get("facts").findValuesAsString("text").toString()).contains("相关成品 0","已发货 0","隔离在库 10 件");
+        int attempts=model.calls.get();
+        assertFailure(warehouse.submit(factory+"/investigations",Map.of("scenario","QUALITY","targetId",id(held)),UUID.randomUUID()),403,"ACTION_FORBIDDEN");
+        assertFailure(inspector.submit(factory+"/investigations",Map.of("scenario","QUALITY","targetId",UUID.randomUUID()),UUID.randomUUID()),404,"NOT_FOUND");
+        assertThat(model.calls.get()).isEqualTo(attempts);
+        model.response=input->Map.of("status","COMPLETED","decision",Map.of("factIds",input.get("facts").findValuesAsString("id"),
+                        "questions",List.of(),"suggestions",List.of(Map.of("text","虚构引用",
+                                "references",List.of(Map.of("sourceId",id(held),"excerpt","不存在的证据"))))),
+                "usage",Map.of("inputTokens",100,"outputTokens",50));
+        try {
+            assertThat(investigate(inspector,"QUALITY",id(held)).get("status").asString()).isEqualTo("INVALID_MODEL");
+        } finally {
+            model.response=ModelFixture::complete;
+        }
+        var account=body(admin.write("POST",factory+"/members",internal("quality-revoked-during-investigation","QUALITY_INSPECTOR"),201));
+        var revocable=loginFixture("quality-revoked-during-investigation",false);
+        var entered=new CountDownLatch(2);
+        var finishCalls=new CountDownLatch(1);
+        model.response=input->{
+            entered.countDown();
+            await(finishCalls);
+            return ModelFixture.complete(input);
+        };
+        try {
+            var firstCall=CompletableFuture.supplyAsync(()->revocable.submit(factory+"/investigations",
+                    Map.of("scenario","QUALITY","targetId",id(held)),UUID.randomUUID()));
+            var secondQualitySession=loginFixture("manufacturing-inspector",false);
+            var secondCall=CompletableFuture.supplyAsync(()->investigate(secondQualitySession,"QUALITY",id(held)));
+            await(entered);
+            assertThat(investigate(qualityApproval,"QUALITY",id(held)).get("status").asString()).isEqualTo("BUSY");
+            admin.write("PUT",factory+"/members/"+id(account),Map.of("version",1,"active",false,"roles",List.of()),200);
+            finishCalls.countDown();
+            assertFailure(firstCall.join(),404,"NOT_FOUND");
+            assertThat(secondCall.join().get("status").asString()).isEqualTo("COMPLETED");
+        } finally {
+            finishCalls.countDown();
+            model.response=ModelFixture::complete;
+        }
+        model.response=input->Map.of("status","TIMEOUT");
+        try {
+            assertThat(investigate(inspector,"QUALITY",id(held)).get("status").asString()).isEqualTo("TIMEOUT");
+        } finally {
+            model.response=ModelFixture::complete;
+        }
         var after=details(analyst,reportPath).get("incoming");
         assertThat(after.get("numerator").asLong()-before.get("numerator").asLong()).isEqualTo(100);
         assertThat(after.get("denominator").asLong()-before.get("denominator").asLong()).isEqualTo(110);
         assertFailure(warehouse.get(factory+reportPath),403,"ACTION_FORBIDDEN");
+    }
+
+    private static JsonNode investigate(Browser browser,String scenario,String target) {
+        var response=browser.submit(factory+"/investigations",Map.of("scenario",scenario,"targetId",target),UUID.randomUUID());
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        return body(response);
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertThat(latch.await(8,TimeUnit.SECONDS)).isTrue();
+        } catch(InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(error);
+        }
     }
 
     @Test

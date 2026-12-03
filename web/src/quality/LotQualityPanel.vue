@@ -93,6 +93,8 @@ onMounted(() => void load())
         <RouterLink :to="{ name: 'factory', params: { factoryId, section: 'trace' }, query: { type: 'lot', id: active.id } }">查看完整下游追溯</RouterLink>
         <RouterLink v-if="active.supplierId && actions.includes('CORRECTION_ENTRY')"
           :to="{ name: 'factory', params: { factoryId, section: 'corrections' }, query: { lot: active.id } }">发起供应商整改</RouterLink>
+        <RouterLink v-if="actions.includes('QUALITY_INVESTIGATION')"
+          :to="{ name: 'factory', params: { factoryId, section: 'investigations' }, query: { scenario: 'QUALITY', target: active.id } }">调查批次影响</RouterLink>
       </div>
       <ul v-if="detail.issues.length || detail.shipments.length">
         <li v-for="issue in detail.issues" :key="issue.id">{{ issue.executionNumber }} · {{ states[issue.state] }} · 实耗 {{ issue.consumed }} · 线边待退 {{ issue.lineRemaining }}</li>

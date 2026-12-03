@@ -19,6 +19,7 @@ import LotQualityPanel from './quality/LotQualityPanel.vue'
 import CorrectionPanel from './quality/CorrectionPanel.vue'
 import MaintenancePanel from './maintenance/MaintenancePanel.vue'
 import ReportPanel from './reporting/ReportPanel.vue'
+import InvestigationPanel from './investigation/InvestigationPanel.vue'
 import type { Action } from './types'
 
 const props = defineProps<{ factoryId: string; section: string; accountId: string }>()
@@ -43,6 +44,7 @@ const modules = [
   { section: 'corrections', label: '供应商整改', actions: ['CORRECTION_ENTRY', 'CORRECTION_REVIEW', 'CORRECTION_REPLY'] },
   { section: 'maintenance', label: '设备维护', actions: ['MAINTENANCE_VIEW'] },
   { section: 'reports', label: '运营报表', actions: ['OPERATIONS_REPORT'] },
+  { section: 'investigations', label: '调查助手', actions: ['QUALITY_INVESTIGATION', 'DELIVERY_INVESTIGATION'] },
 ] satisfies { section: string; label: string; actions: Action[] }[]
 
 function available(section: string) {
@@ -134,6 +136,8 @@ onBeforeUnmount(() => read?.abort())
         :account-id="accountId" :actions="scope.allowedActions" :time-zone="scope.factory.timeZone" @session-expired="emit('refreshSession')" />
       <ReportPanel v-else-if="section === 'reports' && available(section)" :factory-id="factoryId"
         :time-zone="scope.factory.timeZone" @session-expired="emit('refreshSession')" />
+      <InvestigationPanel v-else-if="section === 'investigations' && available(section)" :factory-id="factoryId"
+        :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
       <div v-else-if="section" class="panel" role="alert">当前账号没有此操作权限。</div>
       <div v-else class="overview">
         <section class="panel">

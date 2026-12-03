@@ -59,6 +59,10 @@ class IdentityIntegrationTest {
 
     @BeforeAll
     static void start() throws Exception {
+        start(Map.of());
+    }
+
+    static void start(Map<String,Object> extraConfiguration) throws Exception {
         database.start();
         var roles = Path.of("../ops/db-roles.sql").toAbsolutePath();
         assertThat(Files.isRegularFile(roles)).isTrue();
@@ -83,8 +87,10 @@ class IdentityIntegrationTest {
         assertThat(factoryId("east")).isEqualTo(east);
 
         var spring = new SpringApplication(ManuLattice.class);
-        spring.setDefaultProperties(Map.of(
-                "DB_URL", jdbcUrl(), "spring.datasource.password", APPLICATION));
+        var configuration=new java.util.HashMap<>(extraConfiguration);
+        configuration.put("DB_URL",jdbcUrl());
+        configuration.put("spring.datasource.password",APPLICATION);
+        spring.setDefaultProperties(configuration);
         app = (ServletWebServerApplicationContext) spring.run("--server.address=127.0.0.1", "--server.port=0");
         baseUrl = "http://127.0.0.1:" + app.getWebServer().getPort();
     }
@@ -256,6 +262,11 @@ class IdentityIntegrationTest {
         assertThat(quantities(totals,"ISOLATED","onHand")).isEqualTo(10);
         assertThat(vendor.get(factory(east)+"/purchase-orders/"+order).statusCode()).isEqualTo(200);
         assertFailure(other.get(factory(east)+"/purchase-orders/"+order),404,"NOT_FOUND");
+        var investigation=Map.of("scenario","QUALITY","targetId",parent.get("id").asString());
+        var disabled=inspector.submit(factory(east)+"/investigations",investigation,UUID.randomUUID());
+        assertThat(disabled.statusCode()).isEqualTo(200);
+        assertThat(body(disabled).get("status").asString()).isEqualTo("UNAVAILABLE");
+        assertFailure(other.submit(factory(east)+"/investigations",investigation,UUID.randomUUID()),403,"ACTION_FORBIDDEN");
 
         Map<String,Object> countData = Map.of("lotId",lot,"locationId",source,
                 "version",balance(warehouse,lot,source).get("version").asLong(),"observed","58");

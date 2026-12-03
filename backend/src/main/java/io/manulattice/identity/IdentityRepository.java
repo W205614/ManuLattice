@@ -174,6 +174,10 @@ class IdentityRepository {
         if (roles.contains(Role.OPERATOR)) actions.addAll(Set.of("MAINTENANCE_VIEW","MAINTENANCE_REPORT","PRODUCTION_EXCEPTION"));
         if (roles.contains(Role.WAREHOUSE)) actions.addAll(Set.of("MAINTENANCE_VIEW","MAINTENANCE_SPARES"));
         if (roles.contains(Role.ANALYST)) actions.add("OPERATIONS_REPORT");
+        if (roles.stream().anyMatch(Set.of(Role.QUALITY_INSPECTOR,Role.QUALITY_APPROVER,Role.INVESTIGATOR)::contains)) {
+            actions.add("QUALITY_INVESTIGATION");
+        }
+        if (roles.contains(Role.PLANNER)) actions.add("DELIVERY_INVESTIGATION");
         if (roles.stream().anyMatch(Set.of(Role.PLANNER,Role.WAREHOUSE,Role.OPERATOR,
                 Role.QUALITY_INSPECTOR,Role.QUALITY_APPROVER,Role.INVESTIGATOR)::contains)) actions.add("TRACE");
         return new FactoryAccess(factory, roles, actions);
