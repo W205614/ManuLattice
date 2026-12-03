@@ -1,6 +1,6 @@
 # ManuLattice
 
-ManuLattice 面向多工厂离散制造。当前开发阶段提供工厂级登录、岗位工作台、成员授权和审计。一个账号可在不同工厂持有不同角色，服务端按访问路径与数据库中的当前授权检查权限。
+ManuLattice 面向多工厂离散制造。当前工作台覆盖工厂成员授权、主数据、采购审批与收货、来料检验、库存调拨和盘点。一个账号可在不同工厂持有不同角色，服务端按访问路径与数据库中的当前授权检查权限。
 
 ## 源码启动
 
@@ -18,7 +18,9 @@ docker compose -f compose.yaml -f compose.source.yaml run --rm --no-deps bootstr
 
 首启会按数据库健康检查、角色初始化、Flyway 迁移、API readiness、Web 的顺序进行。API 日常使用低权限角色，数据库和 API 容器没有宿主端口。诊断启动可运行 `docker compose -f compose.yaml -f compose.source.yaml ps -a` 和 `docker compose -f compose.yaml -f compose.source.yaml logs db db-init migrate api web`。通过 `docker compose -f compose.yaml -f compose.source.yaml stop` 停止服务并保留命名卷。
 
-当前交付为源码。 `compose.images.yaml` 用于指定未来通过验收的 API 和 Web 镜像引用。当前工作台只开放身份管理功能，工厂采购、库存、生产与 Agent 流程随开发阶段接入。
+当前交付为源码。 `compose.images.yaml` 用于指定通过验收的 API 和 Web 镜像引用。
+
+在采购岗位录入物料、库位、供应商和来料规格。发布规格后，采购员提交申请，采购审批员使用独立账号批准，采购员生成并发送订单。仓管分别登记 60 件与 50 件到货，质检员提交结果，质量审批员分别放行 60 件和 40 件。库存工作台由此显示 100 件可用与 10 件隔离。需要办调拨或盘点时，从已放行余额进入操作，并在流水中查看来源。
 
 ## 开发检查
 
@@ -32,7 +34,7 @@ npm ci
 npm run build
 npx playwright install chromium
 cd ..
-node ops/verify-stage1.mjs
+node ops/verify-source.mjs
 ```
 
 Windows 下可用 `mvnw.cmd` 和 `npm.cmd` 执行相同检查。Maven 集成测试使用 Testcontainers 启动临时 PostgreSQL。验证脚本使用独立 Compose 项目、空卷、随机本机端口和临时凭据，运行后停止该项目并保留验证卷。脚本的输出会记录项目名。

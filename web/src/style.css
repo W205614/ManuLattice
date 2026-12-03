@@ -128,6 +128,27 @@ tbody th { font-weight: 600; overflow-wrap: anywhere; }
 .audit-details dt { color: var(--muted); margin-top: .35rem; }
 .audit-details dd { margin: 0; overflow-wrap: anywhere; }
 .pagination { margin-top: .8rem; }
+textarea {
+  width: 100%;
+  min-height: 4.5rem;
+  padding: .55rem .72rem;
+  border: 1px solid #b5c0b2;
+  border-radius: .3rem;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+.form-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  align-items: start;
+  gap: .75rem;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.number-cell { font-variant-numeric: tabular-nums; }
 @media (max-width: 620px) {
   .login-layout { grid-template-columns: 1fr; margin-top: 1rem; }
   .login-visual { min-height: 8rem; grid-template-columns: 7.5rem 1fr; justify-items: start; align-items: center; }

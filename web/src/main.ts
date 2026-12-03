@@ -9,7 +9,7 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/', name: 'home', component: LoginForm },
-    { path: '/factories/:factoryId/:section(members|audit)?', name: 'factory', component: Workspace },
+    { path: '/factories/:factoryId/:section(members|audit|master|purchase|orders|iqc|inventory)?', name: 'factory', component: Workspace },
     { path: '/:rest(.*)', redirect: '/' },
   ],
 })

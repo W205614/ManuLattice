@@ -7,7 +7,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
-final class IdentityTypes {
+public final class IdentityTypes {
     static final Pattern USERNAME = Pattern.compile("[a-z][a-z0-9_.-]{2,63}");
 
     static boolean validPassword(String password) {
@@ -18,7 +18,7 @@ final class IdentityTypes {
 
     enum SubjectType { INTERNAL, SUPPLIER }
 
-    enum Role {
+    public enum Role {
         IDENTITY_ADMIN, SALES, PLANNER, PURCHASER, PURCHASE_APPROVER, WAREHOUSE,
         INVENTORY_APPROVER, OPERATOR, QUALITY_INSPECTOR, QUALITY_APPROVER,
         MAINTENANCE, ANALYST, INVESTIGATOR, SUPPLIER

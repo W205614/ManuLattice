@@ -9,6 +9,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.HashSet;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -149,7 +150,15 @@ class IdentityRepository {
     }
 
     private static FactoryAccess access(Factory factory, Set<Role> roles) {
-        Set<String> actions = roles.contains(Role.IDENTITY_ADMIN) ? Set.of("MANAGE_MEMBERS", "VIEW_AUDIT") : Set.of();
+        var actions = new HashSet<String>();
+        if (roles.contains(Role.IDENTITY_ADMIN)) actions.addAll(Set.of("MANAGE_MEMBERS", "VIEW_AUDIT"));
+        if (roles.contains(Role.PURCHASER)) actions.addAll(Set.of("MASTER_DATA", "PURCHASE"));
+        if (roles.contains(Role.PURCHASE_APPROVER)) actions.add("PURCHASE_APPROVAL");
+        if (roles.contains(Role.SUPPLIER)) actions.add("SUPPLIER_ORDERS");
+        if (roles.contains(Role.WAREHOUSE)) actions.addAll(Set.of("RECEIVING", "STOCK_OPERATIONS"));
+        if (roles.contains(Role.INVENTORY_APPROVER)) actions.add("STOCK_APPROVAL");
+        if (roles.contains(Role.QUALITY_INSPECTOR)) actions.add("IQC_ENTRY");
+        if (roles.contains(Role.QUALITY_APPROVER)) actions.add("IQC_APPROVAL");
         return new FactoryAccess(factory, roles, actions);
     }
 

@@ -8,14 +8,14 @@ import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const project = 'manulattice-stage1-' + randomUUID().slice(0, 8)
+const project = 'manulattice-source-' + randomUUID().slice(0, 8)
 const port = await new Promise((resolve, reject) => {
   const server = createServer().once('error', reject).listen(0, '127.0.0.1', () => {
     const { port } = server.address()
     server.close(error => error ? reject(error) : resolve(port))
   })
 })
-const secrets = mkdtempSync(join(tmpdir(), 'manulattice-stage1-'))
+const secrets = mkdtempSync(join(tmpdir(), 'manulattice-source-'))
 const bad = join(secrets, 'invalid-fixture')
 const repeat = join(secrets, 'repeat-fixture')
 mkdirSync(bad, { mode: 0o700 })
@@ -97,7 +97,7 @@ try {
   assert.match(compose([...init, 'bootstrap', 'bootstrap', 'east', '更名东厂', 'Asia/Shanghai', 'east-admin'],
     { capture: true, expectedFailure: true }), /different initialization parameters/)
 
-  const results = join(root, '.local', 'ops', 'stage1', project, 'browser')
+  const results = join(root, '.local', 'ops', project, 'browser')
   const browser = spawnSync(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--output', results], {
     cwd: join(root, 'web'), stdio: 'inherit', env: {
       ...process.env,
@@ -114,7 +114,7 @@ try {
     '-Atqc', 'SELECT count(*) FROM app.installation'], { capture: true }).trim(), '2')
   const current = await fetch(url + '/api/v1/session/csrf', { signal: AbortSignal.timeout(5000) })
   assert.equal(current.status, 200)
-  console.log('Stage 1 source installation, cold-start and browser acceptance passed.')
+  console.log('Source installation, cold-start and browser acceptance passed.')
 } finally {
   if (stackStarted) compose(['stop'])
   console.log(`Verification project retained in stopped state if created: ${project}`)

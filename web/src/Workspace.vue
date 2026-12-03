@@ -5,6 +5,11 @@ import { roleLabels } from './types'
 import type { FactoryAccess } from './types'
 import MembersPanel from './MembersPanel.vue'
 import AuditPanel from './AuditPanel.vue'
+import MasterPanel from './operations/MasterPanel.vue'
+import PurchasePanel from './operations/PurchasePanel.vue'
+import InspectionPanel from './operations/InspectionPanel.vue'
+import StockPanel from './operations/StockPanel.vue'
+import type { Action } from './types'
 
 const props = defineProps<{ factoryId: string; section: string; accountId: string }>()
 const emit = defineEmits<{ refreshSession: [] }>()
@@ -12,6 +17,17 @@ const scope = ref<FactoryAccess>()
 const loading = ref(true)
 const problem = ref('')
 let read: AbortController | undefined
+const modules = [
+  { section: 'master', label: '主数据', actions: ['MASTER_DATA'] },
+  { section: 'purchase', label: '采购申请', actions: ['PURCHASE', 'PURCHASE_APPROVAL'] },
+  { section: 'orders', label: '采购订单', actions: ['PURCHASE', 'RECEIVING', 'SUPPLIER_ORDERS'] },
+  { section: 'iqc', label: '来料检验', actions: ['IQC_ENTRY', 'IQC_APPROVAL'] },
+  { section: 'inventory', label: '库存', actions: ['STOCK_OPERATIONS', 'STOCK_APPROVAL', 'IQC_ENTRY', 'IQC_APPROVAL'] },
+] satisfies { section: string; label: string; actions: Action[] }[]
+
+function available(section: string) {
+  return modules.find(module => module.section === section)?.actions.some(action => scope.value?.allowedActions.includes(action))
+}
 
 async function load() {
   read?.abort()
@@ -60,11 +76,25 @@ onBeforeUnmount(() => read?.abort())
           :to="{ name: 'factory', params: { factoryId, section: 'members' } }">成员管理</RouterLink>
         <RouterLink v-if="scope.allowedActions.includes('VIEW_AUDIT')"
           :to="{ name: 'factory', params: { factoryId, section: 'audit' } }">授权审计</RouterLink>
+        <template v-for="module in modules" :key="module.section">
+          <RouterLink v-if="available(module.section)" :to="{ name: 'factory', params: { factoryId, section: module.section } }">
+            {{ module.label }}
+          </RouterLink>
+        </template>
       </nav>
       <MembersPanel v-if="section === 'members' && scope.allowedActions.includes('MANAGE_MEMBERS')"
         :factory-id="factoryId" :account-id="accountId" @session-expired="emit('refreshSession')" />
       <AuditPanel v-else-if="section === 'audit' && scope.allowedActions.includes('VIEW_AUDIT')"
         :factory-id="factoryId" :time-zone="scope.factory.timeZone" @session-expired="emit('refreshSession')" />
+      <MasterPanel v-else-if="section === 'master' && available(section)" :factory-id="factoryId"
+        @session-expired="emit('refreshSession')" />
+      <PurchasePanel v-else-if="(section === 'purchase' || section === 'orders') && available(section)"
+        :key="section" :factory-id="factoryId" :section="section" :account-id="accountId" :actions="scope.allowedActions"
+        @session-expired="emit('refreshSession')" />
+      <InspectionPanel v-else-if="section === 'iqc' && available(section)" :factory-id="factoryId"
+        :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
+      <StockPanel v-else-if="section === 'inventory' && available(section)" :factory-id="factoryId"
+        :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
       <div v-else-if="section" class="panel" role="alert">当前账号没有此操作权限。</div>
       <div v-else class="overview">
         <section class="panel">
@@ -83,6 +113,11 @@ onBeforeUnmount(() => read?.abort())
             <li v-if="scope.allowedActions.includes('VIEW_AUDIT')">
               <RouterLink :to="{ name: 'factory', params: { factoryId, section: 'audit' } }">查询本厂授权记录 <span aria-hidden="true">→</span></RouterLink>
             </li>
+            <template v-for="module in modules" :key="module.section">
+              <li v-if="available(module.section)">
+                <RouterLink :to="{ name: 'factory', params: { factoryId, section: module.section } }">{{ module.label }}</RouterLink>
+              </li>
+            </template>
           </ul>
           <p v-else>当前岗位暂无可办理功能。</p>
         </section>

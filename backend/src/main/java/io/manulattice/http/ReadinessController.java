@@ -9,7 +9,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 class ReadinessController {
-    private static final String REQUIRED_SCHEMA = "1";
+    private static final String REQUIRED_SCHEMA = "2";
     private final JdbcTemplate jdbc;
 
     ReadinessController(JdbcTemplate jdbc) {

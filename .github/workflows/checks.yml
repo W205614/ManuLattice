@@ -1,4 +1,4 @@
-name: Stage 1 checks
+name: ManuLattice checks
 
 on:
   push:
@@ -39,4 +39,4 @@ jobs:
         working-directory: web
       - run: npx playwright install --with-deps chromium
         working-directory: web
-      - run: node ops/verify-stage1.mjs
+      - run: node ops/verify-source.mjs

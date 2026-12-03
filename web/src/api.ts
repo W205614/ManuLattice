@@ -19,9 +19,10 @@ async function csrf() {
   return request<{ headerName: string; token: string }>('/session/csrf')
 }
 
-export async function write<T>(path: string, method: 'POST' | 'PUT', data?: object | URLSearchParams) {
+export async function write<T>(path: string, method: 'POST' | 'PUT', data?: object | URLSearchParams, key?: string) {
   const { headerName, token } = await csrf()
   const headers = new Headers({ [headerName]: token })
+  if (key) headers.set('Idempotency-Key', key)
   let body: BodyInit | undefined
   if (data instanceof URLSearchParams) {
     body = data

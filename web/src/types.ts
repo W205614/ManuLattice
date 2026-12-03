@@ -17,7 +17,8 @@ export const roleLabels = {
 
 export type Role = keyof typeof roleLabels
 export type SubjectType = 'INTERNAL' | 'SUPPLIER'
-export type Action = 'MANAGE_MEMBERS' | 'VIEW_AUDIT'
+export type Action = 'MANAGE_MEMBERS' | 'VIEW_AUDIT' | 'MASTER_DATA' | 'PURCHASE' | 'PURCHASE_APPROVAL'
+  | 'SUPPLIER_ORDERS' | 'RECEIVING' | 'STOCK_OPERATIONS' | 'STOCK_APPROVAL' | 'IQC_ENTRY' | 'IQC_APPROVAL'
 
 export interface Factory {
   id: string
