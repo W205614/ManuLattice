@@ -50,8 +50,8 @@ public class InventoryService {
         access.require(factory,actor,false,WAREHOUSE,INVENTORY_APPROVER,PLANNER,QUALITY_INSPECTOR,QUALITY_APPROVER);
         var result = data.require("""
                 SELECT b.id,b.number,b.state,b.parent_id AS "parentId",b.split_id AS "splitId",l.supplier_lot AS "supplierLot",
-                    l.receipt_id AS "receiptId",l.quantity::text AS "receivedQuantity"
-                FROM stock_lot b JOIN goods_receipt_line l ON (b.factory_id,b.receipt_line_id)=(l.factory_id,l.id)
+                    l.receipt_id AS "receiptId",l.quantity::text AS "receivedQuantity",b.execution_id AS "executionId"
+                FROM stock_lot b LEFT JOIN goods_receipt_line l ON (b.factory_id,b.receipt_line_id)=(l.factory_id,l.id)
                 WHERE b.factory_id=? AND b.id=?
                 """,factory,id);
         result.put("children",jdbc.queryForList("""

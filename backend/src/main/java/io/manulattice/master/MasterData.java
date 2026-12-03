@@ -39,7 +39,7 @@ class MasterData {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<Map<String, Object>> list(UUID factory, UUID actor, Catalog catalog, int offset, int size) {
         access.require(factory, actor, false, PURCHASER, PURCHASE_APPROVER, WAREHOUSE, PLANNER,
-                QUALITY_INSPECTOR, QUALITY_APPROVER, INVENTORY_APPROVER);
+                QUALITY_INSPECTOR, QUALITY_APPROVER, INVENTORY_APPROVER, SALES, OPERATOR);
         String columns = switch (catalog) {
             case materials -> "id, code, name, unit";
             case locations -> "id, code, name, warehouse_id AS \"warehouseId\"";

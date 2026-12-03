@@ -19,7 +19,7 @@ class InventoryController {
 
     @GetMapping("/balances")
     Object balances(@AuthenticationPrincipal(expression = "username") String actor, @PathVariable UUID factory,
-                    @RequestParam(required = false) @Pattern(regexp = "PENDING_INSPECTION|RELEASED|ISOLATED|SPLIT|REVERSED") String state,
+                    @RequestParam(required = false) @Pattern(regexp = "PENDING_INSPECTION|RELEASED|ISOLATED|SPLIT|REVERSED|SCRAPPED") String state,
                     @RequestParam(required = false) UUID locationId, @RequestParam(defaultValue = "0") @Min(0) int offset,
                     @RequestParam(defaultValue = "25") @Min(1) @Max(100) int size) {
         return stock.balances(factory,UUID.fromString(actor),state,locationId,offset,size);

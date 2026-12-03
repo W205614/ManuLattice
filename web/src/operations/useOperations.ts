@@ -68,6 +68,8 @@ export const states: Record<string, string> = {
   DRAFT: '草稿', PENDING: '待审批', APPROVED: '已批准', RETURNED: '已退回', SURPLUS: '盘盈待核对',
   PUBLISHED: '已发布', DISABLED: '已停用', SENT: '已发出', PARTIAL: '部分收货', RECEIVED: '已收齐', CLOSED: '已关闭',
   PENDING_INSPECTION: '待检', RELEASED: '已放行', ISOLATED: '已隔离', SPLIT: '已拆分', REVERSED: '已冲销', CANCELLED: '已取消',
+  CONFIRMED: '已确认', SHIPPED: '已发完', PLANNED: '待执行', RUNNING: '执行中', DONE: '已完结',
+  FINISHED: '已完工', SCRAP_PENDING: '待报废审批', SCRAPPED: '已报废',
 }
 
 export interface CatalogEntry { id: string; code: string; name: string; unit?: string; warehouseId?: string }

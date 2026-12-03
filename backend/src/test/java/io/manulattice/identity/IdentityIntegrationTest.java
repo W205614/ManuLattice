@@ -339,7 +339,7 @@ class IdentityIntegrationTest {
         }
     }
 
-    private static <T> List<T> race(Callable<T> first, Callable<T> second) throws Exception {
+    static <T> List<T> race(Callable<T> first, Callable<T> second) throws Exception {
         var start = new CyclicBarrier(2);
         try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
             var left = pool.submit(() -> { start.await(5,TimeUnit.SECONDS); return first.call(); });
@@ -407,6 +407,18 @@ class IdentityIntegrationTest {
         return migrationDb.queryForObject("SELECT id FROM factory WHERE code = ?", UUID.class, code).toString();
     }
 
+    static String bootstrapFixture(String code, String name, String zone, String username) {
+        var tx = new TransactionTemplate(new JdbcTransactionManager(dataSource("manulattice_migrate", MIGRATION)));
+        tx.executeWithoutResult(status -> InstallationCommand.bootstrap(migrationDb,code,name,zone,username,ADMIN_PASSWORD));
+        return factoryId(code);
+    }
+
+    static Browser loginFixture(String username, boolean admin) {
+        var browser = new Browser();
+        assertThat(browser.login(username,admin?ADMIN_PASSWORD:MEMBER_PASSWORD).statusCode()).isEqualTo(204);
+        return browser;
+    }
+
     private static String factory(String id) {
         return "/api/v1/factories/" + id;
     }
@@ -417,15 +429,15 @@ class IdentityIntegrationTest {
         return browser;
     }
 
-    private static Map<String, Object> internal(String user, String... roles) {
+    static Map<String, Object> internal(String user, String... roles) {
         return Map.of("username", user, "password", MEMBER_PASSWORD, "subjectType", "INTERNAL", "roles", roles);
     }
 
-    private static JsonNode body(HttpResponse<String> response) {
+    static JsonNode body(HttpResponse<String> response) {
         return json.readTree(response.body());
     }
 
-    private static void assertFailure(HttpResponse<String> response, int status, String code) {
+    static void assertFailure(HttpResponse<String> response, int status, String code) {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(status);
         assertThat(body(response).get("code").asString()).isEqualTo(code);
         assertThat(body(response).get("requestId").asString()).isEqualTo(response.headers().firstValue("X-Request-Id").orElseThrow());
@@ -436,7 +448,7 @@ class IdentityIntegrationTest {
                 .isInstanceOfSatisfying(PSQLException.class, error -> assertThat(error.getSQLState()).isEqualTo("42501"));
     }
 
-    private static class Browser {
+    static class Browser {
         private final HttpClient http = HttpClient.newBuilder().cookieHandler(new CookieManager())
                 .connectTimeout(Duration.ofSeconds(5)).build();
 

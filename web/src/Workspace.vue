@@ -9,6 +9,11 @@ import MasterPanel from './operations/MasterPanel.vue'
 import PurchasePanel from './operations/PurchasePanel.vue'
 import InspectionPanel from './operations/InspectionPanel.vue'
 import StockPanel from './operations/StockPanel.vue'
+import ProductionSetupPanel from './production/ProductionSetupPanel.vue'
+import SalesPanel from './production/SalesPanel.vue'
+import RunsPanel from './production/RunsPanel.vue'
+import FinalPanel from './production/FinalPanel.vue'
+import TracePanel from './production/TracePanel.vue'
 import type { Action } from './types'
 
 const props = defineProps<{ factoryId: string; section: string; accountId: string }>()
@@ -23,6 +28,11 @@ const modules = [
   { section: 'orders', label: '采购订单', actions: ['PURCHASE', 'RECEIVING', 'SUPPLIER_ORDERS'] },
   { section: 'iqc', label: '来料检验', actions: ['IQC_ENTRY', 'IQC_APPROVAL'] },
   { section: 'inventory', label: '库存', actions: ['STOCK_OPERATIONS', 'STOCK_APPROVAL', 'IQC_ENTRY', 'IQC_APPROVAL'] },
+  { section: 'production-setup', label: '生产资料', actions: ['SALES_SETUP', 'PRODUCTION_SETUP'] },
+  { section: 'sales', label: '客户订单', actions: ['SALES_ORDERS', 'SALES_VIEW', 'SHIPMENT'] },
+  { section: 'production', label: '工单与执行', actions: ['PRODUCTION_PLAN', 'PRODUCTION_EXECUTE', 'PRODUCTION_MATERIAL'] },
+  { section: 'fqc', label: '成品终检', actions: ['FQC_ENTRY', 'FQC_APPROVAL'] },
+  { section: 'trace', label: '批次追溯', actions: ['TRACE'] },
 ] satisfies { section: string; label: string; actions: Action[] }[]
 
 function available(section: string) {
@@ -95,6 +105,15 @@ onBeforeUnmount(() => read?.abort())
         :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
       <StockPanel v-else-if="section === 'inventory' && available(section)" :factory-id="factoryId"
         :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
+      <ProductionSetupPanel v-else-if="section === 'production-setup' && available(section)"
+        :factory-id="factoryId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
+      <SalesPanel v-else-if="section === 'sales' && available(section)" :factory-id="factoryId"
+        :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
+      <RunsPanel v-else-if="section === 'production' && available(section)" :factory-id="factoryId"
+        :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
+      <FinalPanel v-else-if="section === 'fqc' && available(section)" :factory-id="factoryId"
+        :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
+      <TracePanel v-else-if="section === 'trace' && available(section)" :factory-id="factoryId" />
       <div v-else-if="section" class="panel" role="alert">当前账号没有此操作权限。</div>
       <div v-else class="overview">
         <section class="panel">

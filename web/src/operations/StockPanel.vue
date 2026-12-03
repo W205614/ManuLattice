@@ -9,14 +9,14 @@ const emit = defineEmits<{ sessionExpired: [] }>()
 const { read, submit, loading, pending, problem, result } = useOperations(props.factoryId, () => emit('sessionExpired'), props.accountId)
 const warehouse = props.actions.includes('STOCK_OPERATIONS')
 const approver = props.actions.includes('STOCK_APPROVAL')
-const lotStates = ['PENDING_INSPECTION', 'RELEASED', 'ISOLATED', 'SPLIT', 'REVERSED']
+const lotStates = ['PENDING_INSPECTION', 'RELEASED', 'ISOLATED', 'SPLIT', 'REVERSED', 'SCRAPPED']
 interface Balance {
   lotId: string; lotNumber: string; materialCode: string; locationId: string; locationCode: string;
   state: string; onHand: string; reserved: string; available: string; version: number;
 }
 interface Count extends Document { lotNumber: string; locationCode: string; baseline: string; observed: string; submittedBy: string; decisionReason?: string }
 interface Lot {
-  id: string; number: string; state: string; parentId: string | null; supplierLot: string; receiptId: string;
+  id: string; number: string; state: string; parentId: string | null; supplierLot: string | null; receiptId: string | null; executionId?: string;
   children: Document[]; movements: { id: string; documentId: string; kind: string; locationCode: string;
     onHandDelta: string; reservedDelta: string; originDocumentId: string | null }[];
   stateEvents: { previousState: string; resultState: string; documentId: string }[];
@@ -178,7 +178,9 @@ onMounted(() => reload())
     </form>
     <section v-if="lot" class="member-form stack">
       <h3>{{ lot.number }} · {{ states[lot.state] }}</h3>
-      <p>供应商批号 {{ lot.supplierLot }} · 收货记录 {{ lot.receiptId }}</p>
+      <p v-if="lot.receiptId">供应商批号 {{ lot.supplierLot }} · 收货记录 {{ lot.receiptId }}</p>
+      <p v-if="lot.executionId">生产执行批 {{ lot.executionId }}</p>
+      <RouterLink v-if="props.actions.includes('TRACE')" :to="{name:'factory',params:{factoryId,section:'trace'},query:{type:'lot',id:lot.id}}">追溯批次</RouterLink>
       <button v-if="lot.parentId" class="link" @click="inspect(lot.parentId)">查看父批次</button>
       <div v-if="lot.children.length" class="actions">
         <button v-for="child in lot.children" :key="child.id" @click="inspect(child.id)">查看 {{ child.number }} · {{ states[child.state] }}</button>

@@ -19,6 +19,8 @@ export type Role = keyof typeof roleLabels
 export type SubjectType = 'INTERNAL' | 'SUPPLIER'
 export type Action = 'MANAGE_MEMBERS' | 'VIEW_AUDIT' | 'MASTER_DATA' | 'PURCHASE' | 'PURCHASE_APPROVAL'
   | 'SUPPLIER_ORDERS' | 'RECEIVING' | 'STOCK_OPERATIONS' | 'STOCK_APPROVAL' | 'IQC_ENTRY' | 'IQC_APPROVAL'
+  | 'SALES_SETUP' | 'SALES_ORDERS' | 'SALES_VIEW' | 'SHIPMENT' | 'PRODUCTION_SETUP' | 'PRODUCTION_PLAN'
+  | 'PRODUCTION_EXECUTE' | 'PRODUCTION_MATERIAL' | 'FQC_ENTRY' | 'FQC_APPROVAL' | 'TRACE'
 
 export interface Factory {
   id: string

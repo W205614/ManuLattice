@@ -81,7 +81,7 @@ class PurchaseController {
         return receiving.reverse(factory, UUID.fromString(actor), id, key, input, ApiError.requestId(request));
     }
 
-    record Application(@NotNull UUID supplierId, @NotNull @Pattern(regexp = "[A-Z]{3}") String currency,
+    record Application(@NotNull UUID supplierId, UUID demandLineId, @NotNull @Pattern(regexp = "[A-Z]{3}") String currency,
                        @NotBlank @Size(max = 500) String reason, @NotEmpty @Size(max = 100) List<@NotNull @Valid ApplicationLine> lines) {}
     record ApplicationLine(@NotNull UUID materialId, @NotNull @Size(max = 19) String quantity,
                            @NotNull @Size(max = 21) String unitPrice) {}

@@ -50,6 +50,17 @@ public class StockLedger {
         return lot;
     }
 
+    public UUID produce(UUID factory, UUID material, UUID execution, UUID location, long quantity) {
+        UUID lot = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO stock_lot(factory_id,id,material_id,execution_id,state)
+                VALUES (?,?,?,?,'PENDING_INSPECTION')
+                """,factory,lot,material,execution);
+        ensureBalance(factory,lot,location);
+        post(factory,lot,location,execution,lot,"PRODUCTION_OUTPUT",quantity,0,null);
+        return lot;
+    }
+
     public void decide(UUID factory, Lot lot, UUID location, UUID inspection, long released, long isolated) {
         if (released == 0 || isolated == 0) {
             changeState(factory, lot, released > 0 ? "RELEASED" : "ISOLATED", inspection);

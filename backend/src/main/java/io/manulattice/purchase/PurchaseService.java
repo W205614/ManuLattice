@@ -21,7 +21,8 @@ import org.springframework.transaction.annotation.Transactional;
 class PurchaseService {
     private static final String APP_VIEW = """
             SELECT a.id, a.number, a.supplier_id AS "supplierId", s.name AS "supplierName", a.currency,
-                   a.reason, a.state, a.version, a.submitted_by AS "submittedBy", a.decision_reason AS "decisionReason"
+                   a.reason, a.state, a.version, a.demand_line_id AS "demandLineId",a.demand_bom_id AS "demandBomId",
+                   a.submitted_by AS "submittedBy", a.decision_reason AS "decisionReason"
             FROM purchase_application a JOIN supplier s ON (a.factory_id,a.supplier_id)=(s.factory_id,s.id)
             WHERE a.factory_id=? AND (? OR a.state <> 'DRAFT')
             """;
@@ -52,7 +53,7 @@ class PurchaseService {
         var header = data.require(APP_VIEW + " AND a.id=?", factory, scope.roles().contains(PURCHASER), application);
         header.put("lines", jdbc.queryForList("""
                 SELECT l.id, l.material_id AS "materialId", m.code AS "materialCode", l.quantity::text,
-                       l.unit_price::text AS "unitPrice"
+                       l.unit_price::text AS "unitPrice",l.demand_quantity::text AS "demandQuantity"
                 FROM purchase_application_line l JOIN material m ON (l.factory_id,l.material_id)=(m.factory_id,m.id)
                 WHERE l.factory_id=? AND l.application_id=? ORDER BY l.position
                 """, factory, application));
@@ -63,29 +64,45 @@ class PurchaseService {
     public Receipt save(UUID factory, UUID actor, UUID application, long expected, PurchaseController.Application input, UUID request) {
         var scope = access.require(factory, actor, true, PURCHASER);
         data.require("SELECT id FROM supplier WHERE factory_id=? AND id=?", factory, input.supplierId());
+        var demand = input.demandLineId() == null ? Map.<String,Object>of() : data.require("""
+                SELECT bom_id,quantity,demand_at FROM sales_line
+                WHERE factory_id=? AND id=? AND bom_id IS NOT NULL AND close_reason IS NULL
+                """, factory, input.demandLineId());
         UUID id = application == null ? UUID.randomUUID() : application;
         if (application == null) {
             jdbc.update("""
-                    INSERT INTO purchase_application(factory_id,id,supplier_id,currency,reason) VALUES (?,?,?,?,?)
-                    """, factory, id, input.supplierId(), input.currency(), input.reason().trim());
+                    INSERT INTO purchase_application(factory_id,id,supplier_id,currency,reason,demand_line_id,demand_bom_id,demand_calculated_at)
+                    VALUES (?,?,?,?,?,?,?,?)
+                    """, factory, id, input.supplierId(), input.currency(), input.reason().trim(), input.demandLineId(),
+                    demand.get("bom_id"), demand.get("demand_at"));
         } else {
             var previous = lockApplication(factory, id);
             version(previous, expected);
             state(previous, "DRAFT");
             jdbc.update("""
-                    UPDATE purchase_application SET supplier_id=?, currency=?, reason=?, version=version+1
+                    UPDATE purchase_application SET supplier_id=?, currency=?, reason=?, demand_line_id=?,demand_bom_id=?,
+                        demand_calculated_at=?, version=version+1
                     WHERE factory_id=? AND id=?
-                    """, input.supplierId(), input.currency(), input.reason().trim(), factory, id);
+                    """, input.supplierId(), input.currency(), input.reason().trim(), input.demandLineId(),
+                    demand.get("bom_id"), demand.get("demand_at"), factory, id);
             jdbc.update("DELETE FROM purchase_application_line WHERE factory_id=? AND application_id=?", factory, id);
         }
         int position = 0;
         for (var item : input.lines()) {
             data.require("SELECT id FROM material WHERE factory_id=? AND id=?", factory, item.materialId());
+            Long requirement = null;
+            if (!demand.isEmpty()) {
+                long units = number(data.require("""
+                        SELECT units FROM bom_component WHERE factory_id=? AND bom_id=? AND material_id=?
+                        """,factory,demand.get("bom_id"),item.materialId()),"units");
+                try { requirement = Math.multiplyExact(number(demand,"quantity"),units); }
+                catch (ArithmeticException error) { throw ApiException.invalid("订单物料需求超出支持范围。"); }
+            }
             jdbc.update("""
-                    INSERT INTO purchase_application_line(factory_id,id,application_id,material_id,quantity,unit_price,position)
-                    VALUES (?,?,?,?,?,?,?)
+                    INSERT INTO purchase_application_line(factory_id,id,application_id,material_id,quantity,unit_price,position,demand_quantity)
+                    VALUES (?,?,?,?,?,?,?,?)
                     """, factory, UUID.randomUUID(), id, item.materialId(), quantity(item.quantity(), false),
-                    price(item.unitPrice()), ++position);
+                    price(item.unitPrice()), ++position, requirement);
         }
         return commands.audit(scope, application == null ? "PURCHASE_APPLICATION_CREATED" : "PURCHASE_APPLICATION_EDITED",
                 id, expected + 1, request, Map.of("supplierId", input.supplierId(), "lines", position));

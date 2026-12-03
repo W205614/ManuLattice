@@ -3,19 +3,21 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { states, useOperations } from './useOperations'
 import type { CatalogEntry, Document } from './useOperations'
 import type { Action } from '../types'
+import { useRoute } from 'vue-router'
 
 const props = defineProps<{ factoryId: string; section: 'purchase' | 'orders'; accountId: string; actions: Action[] }>()
 const emit = defineEmits<{ sessionExpired: [] }>()
 const { read, submit, loading, pending, problem, result } = useOperations(props.factoryId, () => emit('sessionExpired'), props.accountId)
 const applications = props.section === 'purchase'
 const endpoint = applications ? '/purchase-applications' : '/purchase-orders'
+const route = useRoute()
 const canBuy = props.actions.includes('PURCHASE')
 const canApprove = props.actions.includes('PURCHASE_APPROVAL')
 const canReceive = props.actions.includes('RECEIVING')
 
-interface Line { id: string; materialId: string; materialCode: string; quantity: string; unitPrice: string; received?: string; remaining?: string }
+interface Line { id: string; materialId: string; materialCode: string; quantity: string; unitPrice: string; received?: string; remaining?: string; demandQuantity?: string }
 interface Order extends Document {
-  supplierId?: string; supplierName: string; currency: string; reason?: string; submittedBy?: string; decisionReason?: string;
+  supplierId?: string; supplierName: string; currency: string; reason?: string; demandLineId?: string; submittedBy?: string; decisionReason?: string;
   closedReason?: string; lines: Line[]; receipts?: (Document & { reversalReason?: string })[];
 }
 interface DraftLine { materialId: string; quantity: string; unitPrice: string }
@@ -30,7 +32,7 @@ const pendingOnly = ref(canApprove && !canBuy)
 const visible = computed(() => rows.value.slice(0, 20))
 const editing = ref(false)
 const editorId = ref('')
-const form = reactive({ supplierId: '', currency: 'CNY', reason: '', lines: [] as DraftLine[] })
+const form = reactive({ supplierId: '', currency: 'CNY', reason: '', demandLineId: '', lines: [] as DraftLine[] })
 const deliveries = ref<ReceiptLine[]>([])
 const reason = ref('')
 const reasonAction = ref<{ path: string; version: number; label: string }>()
@@ -67,6 +69,7 @@ async function select(id: string) {
 function edit(row?: Order) {
   Object.assign(form, {
     supplierId: row?.supplierId ?? '', currency: row?.currency ?? 'CNY', reason: row?.reason ?? '',
+    demandLineId: row?.demandLineId ?? (typeof route.query.demandLine === 'string' ? route.query.demandLine : ''),
     lines: row?.lines.map(line => ({ materialId: line.materialId, quantity: line.quantity, unitPrice: line.unitPrice }))
       ?? [{ materialId: '', quantity: '', unitPrice: '' }],
   })
@@ -76,9 +79,10 @@ function edit(row?: Order) {
 
 async function save() {
   const version = detail.value?.version
+  const application = { ...form, demandLineId: form.demandLineId || undefined }
   const receipt = editorId.value && version
-    ? await submit(endpoint + '/' + editorId.value, { version, application: form }, 'PUT', false)
-    : await submit(endpoint, form, 'POST', false)
+    ? await submit(endpoint + '/' + editorId.value, { version, application }, 'PUT', false)
+    : await submit(endpoint, application, 'POST', false)
   if (!receipt) return
   await select(receipt.id)
   await reload(0)
@@ -113,7 +117,7 @@ async function receive() {
   await reload()
 }
 
-onMounted(() => reload())
+onMounted(async () => { await reload(); if (applications && canBuy && route.query.demandLine) edit() })
 </script>
 
 <template>
@@ -138,6 +142,7 @@ onMounted(() => reload())
           <option v-for="supplier in suppliers" :key="supplier.id" :value="supplier.id">{{ supplier.code }} · {{ supplier.name }}</option>
         </select></label>
         <label>币种<input v-model.trim="form.currency" pattern="[A-Z]{3}" maxlength="3" required></label>
+        <label>关联订单需求（可选）<input v-model.trim="form.demandLineId" maxlength="36"></label>
         <label>申请原因<textarea v-model.trim="form.reason" maxlength="500" required></textarea></label>
       </fieldset>
       <fieldset v-for="(line,index) in form.lines" :key="index" :disabled="pending" class="form-fields">
@@ -174,12 +179,14 @@ onMounted(() => reload())
     <section v-if="detail && !editing" class="member-form stack" aria-label="采购详情">
       <h3>{{ detail.number }} · {{ states[detail.state] }}</h3>
       <p v-if="detail.reason">{{ detail.reason }}</p>
+      <p v-if="detail.demandLineId">来源订单行 {{ detail.demandLineId }}</p>
       <p v-if="detail.decisionReason || detail.closedReason">{{ detail.decisionReason || detail.closedReason }}</p>
       <div class="table-scroll" tabindex="0" aria-label="采购行">
         <table>
-          <thead><tr><th>物料</th><th>数量</th><th>单价</th><th v-if="!applications">已收 / 待收</th></tr></thead>
+          <thead><tr><th>物料</th><th>数量</th><th v-if="detail.demandLineId">来源需求</th><th>单价</th><th v-if="!applications">已收 / 待收</th></tr></thead>
           <tbody><tr v-for="line in detail.lines" :key="line.id">
-            <th scope="row">{{ line.materialCode }}</th><td>{{ line.quantity }}</td><td>{{ line.unitPrice }} {{ detail.currency }}</td>
+            <th scope="row">{{ line.materialCode }}</th><td>{{ line.quantity }}</td>
+            <td v-if="detail.demandLineId">{{ line.demandQuantity }}</td><td>{{ line.unitPrice }} {{ detail.currency }}</td>
             <td v-if="!applications">{{ line.received }} / {{ line.remaining }}</td>
           </tr></tbody>
         </table>

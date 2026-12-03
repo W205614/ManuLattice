@@ -83,6 +83,9 @@ try {
   const init = ['run', '--rm', '--no-deps']
   const east = [...init, 'bootstrap', 'bootstrap', 'east', '东厂', 'Asia/Shanghai', 'east-admin']
   const west = [...init, 'bootstrap', 'bootstrap', 'west', '西厂', 'Asia/Shanghai', 'west-admin']
+  const offset = 12 - new Date().getUTCHours()
+  const productionZone = offset === 0 ? 'UTC' : 'Etc/GMT' + (offset > 0 ? '-' : '+') + Math.abs(offset)
+  const production = [...init, 'bootstrap', 'bootstrap', 'manufacture', '生产样板厂', productionZone, 'manufacture-admin']
   const invalid = { ...env, MANULATTICE_SECRET_DIR: bad }
   assert.match(compose([...init, 'db-init'], { capture: true }), /credentials verified/)
   assert.match(compose([...init, 'db-init'], { capture: true, expectedFailure: true, environment: invalid }),
@@ -91,6 +94,7 @@ try {
     /password authentication failed/)
   assert.match(compose(east, { capture: true }), /Initialized: east/)
   assert.match(compose(west, { capture: true }), /Initialized: west/)
+  assert.match(compose(production, { capture: true }), /Initialized: manufacture/)
 
   assert.match(compose(east, { capture: true, environment: { ...env, MANULATTICE_SECRET_DIR: repeat } }),
     /Already initialized: east/)
@@ -111,7 +115,7 @@ try {
   compose(['up', '-d', '--no-deps', '--force-recreate', '--wait', '--wait-timeout', '90', 'db'])
   compose(['up', '-d', '--wait', '--wait-timeout', '90'])
   assert.equal(compose(['exec', '-T', 'db', 'psql', '-X', '-U', 'manulattice_ops', '-d', 'manulattice',
-    '-Atqc', 'SELECT count(*) FROM app.installation'], { capture: true }).trim(), '2')
+    '-Atqc', 'SELECT count(*) FROM app.installation'], { capture: true }).trim(), '3')
   const current = await fetch(url + '/api/v1/session/csrf', { signal: AbortSignal.timeout(5000) })
   assert.equal(current.status, 200)
   console.log('Source installation, cold-start and browser acceptance passed.')

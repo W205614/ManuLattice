@@ -159,6 +159,15 @@ class IdentityRepository {
         if (roles.contains(Role.INVENTORY_APPROVER)) actions.add("STOCK_APPROVAL");
         if (roles.contains(Role.QUALITY_INSPECTOR)) actions.add("IQC_ENTRY");
         if (roles.contains(Role.QUALITY_APPROVER)) actions.add("IQC_APPROVAL");
+        if (roles.contains(Role.SALES)) actions.addAll(Set.of("SALES_ORDERS", "SALES_SETUP"));
+        if (roles.contains(Role.PLANNER)) actions.addAll(Set.of("SALES_VIEW", "PRODUCTION_PLAN", "PRODUCTION_SETUP"));
+        if (roles.contains(Role.PURCHASER)) actions.add("SALES_VIEW");
+        if (roles.contains(Role.OPERATOR)) actions.add("PRODUCTION_EXECUTE");
+        if (roles.contains(Role.WAREHOUSE)) actions.addAll(Set.of("PRODUCTION_MATERIAL", "SHIPMENT"));
+        if (roles.contains(Role.QUALITY_INSPECTOR)) actions.add("FQC_ENTRY");
+        if (roles.contains(Role.QUALITY_APPROVER)) actions.add("FQC_APPROVAL");
+        if (roles.stream().anyMatch(Set.of(Role.PLANNER,Role.WAREHOUSE,Role.OPERATOR,
+                Role.QUALITY_INSPECTOR,Role.QUALITY_APPROVER,Role.INVESTIGATOR)::contains)) actions.add("TRACE");
         return new FactoryAccess(factory, roles, actions);
     }
 
