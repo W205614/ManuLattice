@@ -120,12 +120,13 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
   await post(buyer,'/purchase-orders/'+po+'/send',{version:1})
   const [purchaseLine]=(await get<{lines:Row[]}>(warehouse,'/purchase-orders/'+po)).lines
   if(!purchaseLine)throw new Error('Missing purchase line')
+  const purchaseLineId=purchaseLine.id
   const rawLots:string[]=[]
   const receipts:string[]=[]
   const parents:string[]=[]
   async function receivePart(index:number,amount:string,good:string,bad:string) {
     const {id:receipt}=await post(warehouse,'/purchase-orders/'+po+'/receipts',{version:index+2,
-      lines:[{orderLineId:purchaseLine.id,locationId:location.id,supplierLot:'WEB3-RAW-'+index,quantity:amount}]})
+      lines:[{orderLineId:purchaseLineId,locationId:location.id,supplierLot:'WEB3-RAW-'+index,quantity:amount}]})
     receipts.push(receipt)
     const rows=await get<(Row&{supplierLot:string;lotId:string})[]>(inspector,'/inspections')
     const report=rows.find(row=>row.supplierLot==='WEB3-RAW-'+index)
