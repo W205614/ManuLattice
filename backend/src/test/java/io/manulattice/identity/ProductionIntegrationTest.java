@@ -329,8 +329,24 @@ class ProductionIntegrationTest {
         assertThat(details(planner,"/maintenance/downtime/"+actual+"/impact").findValuesAsString("executionId")).contains(run);
         command(maintainer,"/maintenance/downtime/"+actual+"/resume",Map.of("version",1));
         start(run,0);
+        var rawIssue=find(run(run).get("issues"),"lotNumber",rawRecord.get("number").asString());
+        String rawIssuePath="/executions/"+run+"/issues/"+id(rawIssue)+"/consume";
+        command(operator,rawIssuePath,Map.of("version",1,"quantity","1"));
+        String recall=command(inspector,"/recalls",Map.of("sourceLotId",rawA,"reason","混批在制影响复核"));
+        String recallPath="/recalls/"+recall;
+        var initial=details(inspector,recallPath).get("items");
+        assertThat(initial.findValuesAsString("kind")).containsExactlyInAnyOrder("LOT","LINE_SIDE","WIP");
+        assertThat(find(initial,"kind","LINE_SIDE").get("quantity").asString()).isEqualTo("2");
+        var wip=find(initial,"kind","WIP");
+        String wipPath=recallPath+"/items/"+id(wip);
+        command(inspector,wipPath+"/assign",Map.of("version",1,"owner","manufacturing-operator"));
+        assertThat(details(operator,recallPath).get("items").findValuesAsString("kind")).containsExactly("WIP");
+        assertFailure(operator.submit(factory+wipPath+"/complete",Map.of("version",2,"evidence","在制尚未结算"),UUID.randomUUID()),
+                409,"RECALL_IMPACT_ACTIVE");
+        assertFailure(vendor.get(factory+recallPath),403,"ACTION_FORBIDDEN");
         for(var issue:run(run).get("issues")) {
-            command(operator,"/executions/"+run+"/issues/"+id(issue)+"/consume",Map.of("version",1,"quantity","3"));
+            command(operator,"/executions/"+run+"/issues/"+id(issue)+"/consume",
+                    Map.of("version",issue.get("version").asLong(),"quantity",issue.get("remaining").asString()));
         }
         String actualDuringStep=command(maintainer,"/maintenance/"+task+"/downtime",Map.of());
         var running=step(run,0);
@@ -372,6 +388,12 @@ class ProductionIntegrationTest {
         var trace=details(inspector,"/trace/shipment/"+ship+"?forward=false").get("nodes");
         assertThat(trace.findValuesAsString("id")).contains(good,retry,original,run,rawA,rawB,firstReceipt,secondReceipt).doesNotContain(rework);
         assertThat(find(details(planner,"/work-orders?size=100"),"id",work).get("allocated").asString()).isEqualTo("6");
+        assertFailure(inspector.submit(factory+recallPath+"/submit",Map.of("version",1),UUID.randomUUID()),409,"RECALL_IMPACT_CHANGED");
+        command(inspector,recallPath+"/refresh",Map.of("version",1));
+        var refreshed=details(inspector,recallPath).get("items");
+        assertThat(refreshed.findValuesAsString("kind")).filteredOn("SHIPMENT"::equals).hasSize(2);
+        command(inspector,recallPath+"/refresh",Map.of("version",2));
+        assertThat(details(inspector,recallPath).get("items").size()).isEqualTo(refreshed.size());
 
         var dates="?from="+day+"&through="+day;
         var report=details(analyst,"/reports"+dates);

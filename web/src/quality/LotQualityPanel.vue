@@ -103,6 +103,7 @@ watch(() => route.query.lot, lot => {
       <p>{{ active.materialCode }} · {{ states[active.state] }} · 在库 {{ active.quantity }} {{ active.unit }}</p>
       <div class="actions">
         <RouterLink :to="{ name: 'factory', params: { factoryId, section: 'trace' }, query: { type: 'lot', id: active.id } }">查看完整下游追溯</RouterLink>
+        <RouterLink :to="{ name: 'factory', params: { factoryId, section: 'recalls' }, query: { source: active.id } }">从此批次发起召回</RouterLink>
         <RouterLink v-if="active.supplierId && actions.includes('CORRECTION_ENTRY')"
           :to="{ name: 'factory', params: { factoryId, section: 'corrections' }, query: { lot: active.id } }">发起供应商整改</RouterLink>
         <RouterLink v-if="actions.includes('QUALITY_INVESTIGATION')"

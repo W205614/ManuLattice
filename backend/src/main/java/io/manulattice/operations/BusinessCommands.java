@@ -5,6 +5,7 @@ import io.manulattice.identity.FactoryAuthorization.Scope;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -59,6 +60,15 @@ public class BusinessCommands {
                 """, UUID.randomUUID(), scope.factory(), scope.actor(), action, object, version, requestId,
                 json.writeValueAsString(summary));
         return new Receipt(object, version);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<Receipt> receipt(Scope scope, String command, UUID key) {
+        return jdbc.query("""
+                SELECT result_id, result_version FROM command_receipt
+                WHERE factory_id=? AND actor_id=? AND command=? AND idempotency_key=? AND result_id IS NOT NULL
+                """, (row, index) -> new Receipt(row.getObject("result_id", UUID.class), row.getLong("result_version")),
+                scope.factory(), scope.actor(), command, key).stream().findFirst();
     }
 
     private String hash(Object value) {

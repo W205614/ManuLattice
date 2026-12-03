@@ -3,6 +3,10 @@ package io.manulattice.operations;
 import static io.manulattice.identity.IdentityTypes.Role.*;
 
 import io.manulattice.identity.FactoryAuthorization;
+import io.manulattice.identity.FactoryAuthorization.Scope;
+import io.manulattice.http.ApiException;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -12,6 +16,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -27,21 +32,59 @@ class WorkQueueController {
     @GetMapping("/api/v1/factories/{factory}/work-queue")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Queue queue(@PathVariable UUID factory, @AuthenticationPrincipal(expression = "username") String actor) {
-        var scope = access.require(factory, UUID.fromString(actor), false, PLANNER, OPERATOR, SALES, WAREHOUSE,
-                QUALITY_INSPECTOR, QUALITY_APPROVER);
-        var roles = scope.roles();
-        boolean planner = roles.contains(PLANNER);
-        boolean operator = roles.contains(OPERATOR);
-        boolean inspect = roles.contains(QUALITY_INSPECTOR);
-        boolean approve = roles.contains(QUALITY_APPROVER);
-        return new Queue(
-                planner || operator ? production(factory, planner) : List.of(),
-                planner || roles.contains(SALES) || roles.contains(WAREHOUSE) ? deliveries(factory) : List.of(),
-                inspect || approve ? incoming(factory, scope.actor(), inspect, approve) : List.of(),
-                planner ? downtime(factory) : List.of());
+        var scope=scope(factory,actor);
+        return new Queue(preview(scope,Category.production),preview(scope,Category.deliveries),
+                preview(scope,Category.incoming),preview(scope,Category.downtime),preview(scope,Category.recalls));
     }
 
-    private List<Map<String, Object>> production(UUID factory, boolean planner) {
+    @GetMapping("/api/v1/factories/{factory}/work-queue/{category}")
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Page page(@PathVariable UUID factory,@AuthenticationPrincipal(expression="username") String actor,
+                     @PathVariable Category category,@RequestParam(defaultValue="0") @Min(0) int offset,
+                     @RequestParam(defaultValue="20") @Min(1) @Max(100) int size) {
+        var scope=scope(factory,actor);
+        if(!allowed(scope,category)) throw ApiException.forbidden();
+        var rows=rows(scope,category,offset,size+1);
+        long total=rows.isEmpty() && offset>0 ? total(rows(scope,category,0,1)) : total(rows);
+        return new Page(total,rows.size()>size,rows.subList(0,Math.min(rows.size(),size)));
+    }
+
+    private Scope scope(UUID factory,String actor) {
+        return access.require(factory,UUID.fromString(actor),false,PLANNER,OPERATOR,SALES,WAREHOUSE,QUALITY_INSPECTOR,QUALITY_APPROVER);
+    }
+
+    private List<Map<String,Object>> preview(Scope scope,Category category) {
+        return allowed(scope,category)?rows(scope,category,0,8):List.of();
+    }
+
+    private static boolean allowed(Scope scope,Category category) {
+        var roles=scope.roles();
+        return switch(category) {
+            case production -> roles.contains(PLANNER) || roles.contains(OPERATOR);
+            case deliveries -> roles.contains(PLANNER) || roles.contains(SALES) || roles.contains(WAREHOUSE);
+            case incoming -> roles.contains(QUALITY_INSPECTOR) || roles.contains(QUALITY_APPROVER);
+            case downtime -> roles.contains(PLANNER);
+            case recalls -> roles.stream().anyMatch(role->role==QUALITY_INSPECTOR || role==QUALITY_APPROVER || role==WAREHOUSE || role==OPERATOR || role==SALES);
+        };
+    }
+
+    private List<Map<String,Object>> rows(Scope scope,Category category,int offset,int size) {
+        var factory=scope.factory();
+        var roles=scope.roles();
+        return switch(category) {
+            case production -> production(factory,roles.contains(PLANNER),offset,size);
+            case deliveries -> deliveries(factory,offset,size);
+            case incoming -> incoming(factory,scope.actor(),roles.contains(QUALITY_INSPECTOR),roles.contains(QUALITY_APPROVER),offset,size);
+            case downtime -> downtime(factory,offset,size);
+            case recalls -> recalls(factory,scope.actor(),roles.contains(QUALITY_INSPECTOR) || roles.contains(QUALITY_APPROVER),roles.contains(QUALITY_APPROVER),offset,size);
+        };
+    }
+
+    private static long total(List<Map<String,Object>> rows) {
+        return rows.isEmpty()?0:BusinessData.number(rows.getFirst(),"total");
+    }
+
+    private List<Map<String, Object>> production(UUID factory, boolean planner,int offset,int size) {
         return jdbc.queryForList("""
                 WITH clock AS (
                     SELECT (transaction_timestamp() AT TIME ZONE time_zone)::date AS today,time_zone
@@ -65,46 +108,71 @@ class WorkQueueController {
                         AND (step.id IS NOT NULL OR e.state='RUNNING')
                         AND (? OR step.id IS NULL OR step.state='RUNNING'
                             OR ((b.starts_at AT TIME ZONE clock.time_zone)::date<=clock.today AND b.ends_at>transaction_timestamp()))
-                ) SELECT * FROM work
+                ) SELECT *,count(*) OVER() AS total FROM work
                   ORDER BY CASE status WHEN 'MISSED' THEN 0 WHEN 'REPORT' THEN 1 WHEN 'FINISH' THEN 2
-                              WHEN 'SCHEDULE' THEN 3 ELSE 4 END,"startsAt",number,id LIMIT 8
-                """, factory, factory, planner);
+                              WHEN 'SCHEDULE' THEN 3 ELSE 4 END,"startsAt",number,id LIMIT ? OFFSET ?
+                """, factory, factory, planner,size,offset);
     }
 
-    private List<Map<String, Object>> deliveries(UUID factory) {
+    private List<Map<String, Object>> deliveries(UUID factory,int offset,int size) {
         return jdbc.queryForList("""
                 SELECT s.id,s.number,c.name AS customer,s.due_date::text AS "dueDate",
-                       s.due_date<(transaction_timestamp() AT TIME ZONE f.time_zone)::date AS overdue
+                       s.due_date<clock.today AS overdue,s.due_date>clock.today AS upcoming,count(*) OVER() AS total
                 FROM sales_order s JOIN factory f ON f.id=s.factory_id
                 JOIN customer c ON (c.factory_id,c.id)=(s.factory_id,s.customer_id)
+                CROSS JOIN LATERAL (SELECT (transaction_timestamp() AT TIME ZONE f.time_zone)::date AS today) clock
                 WHERE s.factory_id=? AND s.state IN ('CONFIRMED','PARTIAL')
-                  AND s.due_date<=(transaction_timestamp() AT TIME ZONE f.time_zone)::date
-                  AND EXISTS (SELECT 1 FROM sales_line l WHERE (l.factory_id,l.order_id)=(s.factory_id,s.id)
-                              AND l.shipped<l.quantity AND l.close_reason IS NULL)
-                ORDER BY s.due_date,s.number,s.id LIMIT 8
-                """, factory);
+                  AND s.due_date<=clock.today+7
+                  AND EXISTS (
+                    SELECT 1 FROM sales_line l LEFT JOIN work_order w ON (w.factory_id,w.sales_line_id)=(l.factory_id,l.id)
+                    WHERE (l.factory_id,l.order_id)=(s.factory_id,s.id) AND l.shipped<l.quantity AND l.close_reason IS NULL
+                      AND (s.due_date<=clock.today OR w.id IS NULL OR w.allocated<w.target OR EXISTS (
+                        SELECT 1 FROM execution_batch e JOIN execution_step step
+                          ON (step.factory_id,step.execution_id)=(e.factory_id,e.id)
+                        LEFT JOIN device_booking b ON (b.factory_id,b.step_id)=(step.factory_id,step.id) AND b.active
+                        WHERE (e.factory_id,e.work_order_id)=(w.factory_id,w.id) AND e.state IN ('PLANNED','RUNNING')
+                          AND step.state<>'DONE' AND (b.id IS NULL OR (b.ends_at AT TIME ZONE f.time_zone)::date>s.due_date
+                            OR EXISTS (SELECT 1 FROM device_downtime d WHERE (d.factory_id,d.device_id)=(b.factory_id,b.device_id)
+                              AND d.starts_at<b.ends_at AND (d.ends_at IS NULL OR d.ends_at>b.starts_at)))
+                      ))
+                  ) ORDER BY s.due_date,s.number,s.id LIMIT ? OFFSET ?
+                """, factory,size,offset);
     }
 
-    private List<Map<String, Object>> incoming(UUID factory, UUID actor, boolean inspect, boolean approve) {
+    private List<Map<String, Object>> incoming(UUID factory, UUID actor, boolean inspect, boolean approve,int offset,int size) {
         return jdbc.queryForList("""
-                SELECT i.id,i.number,i.state,l.number AS "lotNumber",m.code AS "materialCode"
+                SELECT i.id,i.number,i.state,l.number AS "lotNumber",m.code AS "materialCode",count(*) OVER() AS total
                 FROM incoming_inspection i JOIN stock_lot l ON (l.factory_id,l.id)=(i.factory_id,i.lot_id)
                 JOIN material m ON (m.factory_id,m.id)=(l.factory_id,l.material_id)
                 WHERE i.factory_id=? AND ((? AND i.state='DRAFT') OR (? AND i.state='PENDING' AND i.submitted_by<>?))
-                ORDER BY (i.state='PENDING') DESC,i.number,i.id LIMIT 8
-                """, factory, inspect, approve, actor);
+                ORDER BY (i.state='PENDING') DESC,i.number,i.id LIMIT ? OFFSET ?
+                """, factory, inspect, approve, actor,size,offset);
     }
 
-    private List<Map<String, Object>> downtime(UUID factory) {
+    private List<Map<String, Object>> downtime(UUID factory,int offset,int size) {
         return jdbc.queryForList("""
-                SELECT d.id,d.kind,d.starts_at AS "startsAt",d.task_id AS "taskId",a.code,a.name
+                SELECT d.id,d.kind,d.starts_at AS "startsAt",d.task_id AS "taskId",a.code,a.name,count(*) OVER() AS total
                 FROM device_downtime d JOIN device a ON (a.factory_id,a.id)=(d.factory_id,d.device_id)
                 WHERE d.factory_id=? AND d.starts_at<=transaction_timestamp()
                   AND (d.ends_at IS NULL OR d.ends_at>transaction_timestamp())
-                ORDER BY (d.kind='ACTUAL') DESC,d.starts_at,d.id LIMIT 8
-                """, factory);
+                ORDER BY (d.kind='ACTUAL') DESC,d.starts_at,d.id LIMIT ? OFFSET ?
+                """, factory,size,offset);
     }
 
+    private List<Map<String,Object>> recalls(UUID factory,UUID actor,boolean quality,boolean approver,int offset,int size) {
+        return jdbc.queryForList("""
+                SELECT c.id,c.number,c.state,l.number AS "lotNumber",pending.items AS "pendingItems",count(*) OVER() AS total
+                FROM quality_recall c JOIN stock_lot l ON (l.factory_id,l.id)=(c.factory_id,c.source_lot_id)
+                CROSS JOIN LATERAL (SELECT count(*) AS items FROM quality_recall_item i
+                    WHERE (i.factory_id,i.recall_id)=(c.factory_id,c.id) AND i.completed_at IS NULL AND (? OR i.owner_id=?)) pending
+                WHERE c.factory_id=? AND ((c.state='OPEN' AND (? OR pending.items>0))
+                    OR (c.state='PENDING' AND ? AND c.opened_by<>? AND c.submitted_by<>?))
+                ORDER BY (c.state='PENDING') DESC,c.opened_at,c.id LIMIT ? OFFSET ?
+                """,quality,actor,factory,quality,approver,actor,actor,size,offset);
+    }
+
+    enum Category { production, deliveries, incoming, downtime, recalls }
+    record Page(long total,boolean hasMore,List<Map<String,Object>> items) {}
     record Queue(List<Map<String, Object>> production, List<Map<String, Object>> deliveries,
-                 List<Map<String, Object>> incoming, List<Map<String, Object>> downtime) {}
+                 List<Map<String, Object>> incoming, List<Map<String, Object>> downtime,List<Map<String,Object>> recalls) {}
 }

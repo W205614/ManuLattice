@@ -73,6 +73,8 @@ watch(()=>[route.query.type,route.query.id,route.query.number,route.query.forwar
             <button v-if="kinds.includes(node.kind)" @click="follow(node.kind,node.number)">以此对象追溯</button>
             <RouterLink v-if="canDisposition && node.kind==='lot' && ['RELEASED','ISOLATED','REWORK_HELD'].includes(node.state??'')"
               :to="{name:'factory',params:{factoryId,section:'lot-quality'},query:{lot:node.id}}">查看{{ node.number }}处置</RouterLink>
+            <RouterLink v-if="canDisposition && node.kind==='lot'"
+              :to="{name:'factory',params:{factoryId,section:'recalls'},query:{source:node.id}}">召回{{ node.number }}</RouterLink>
             <ul v-if="node.inputs?.length"><li v-for="input in node.inputs" :key="input.lotId">{{ input.number }} · {{ input.materialCode }} · 实耗 {{ input.quantity }} {{ input.unit }}</li></ul>
             <ul v-if="node.steps?.length"><li v-for="step in node.steps" :key="step.position">
               {{ step.operationCode }} · {{ step.deviceCode??'待开工' }} · {{ states[step.state] }} · 好品 {{ step.good }} · 废品 {{ step.bad }}

@@ -1,5 +1,6 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { ApiFailure, errorMessage, factoryPath, request, write } from '../api'
+import { forgetRecovery, prepareRecovery } from './commandRecovery'
 
 const pendingIntents = new Map<string, string>()
 
@@ -39,22 +40,48 @@ export function useOperations(factoryId: string, expired: () => void, actor?: st
       ? [...body.entries()].map(([name, value]) => [name, value instanceof File ? [value.name, value.size, value.lastModified] : value])
       : body
     const intent = JSON.stringify([actor, factoryId, method, path, intentBody])
-    const key = idempotent ? pendingIntents.get(intent) ?? crypto.randomUUID() : undefined
-    if (key) pendingIntents.set(intent, key)
     pending.value = true
     problem.value = ''
     result.value = ''
+    let recovery: Awaited<ReturnType<typeof prepareRecovery>>
     try {
+      if (actor && idempotent && method === 'POST') {
+        try {
+          recovery = await prepareRecovery(factoryId, actor, path, intent)
+        } catch {
+          problem.value = '浏览器无法保存回执编号。本次操作尚未发送。'
+          return
+        }
+      }
+      const key = idempotent ? recovery?.entry.key ?? pendingIntents.get(intent) ?? crypto.randomUUID() : undefined
+      if (key && !recovery) pendingIntents.set(intent, key)
       const receipt = await write<{ id: string; version: number }>(base + path, method, body, key)
       pendingIntents.delete(intent)
       if (!active) return
       result.value = '操作成功。'
+      if (actor && recovery) {
+        try {
+          forgetRecovery(factoryId, actor, recovery.entry)
+        } catch {
+          result.value = '操作已入账，可在操作回执中再次查询。'
+        }
+      }
       return receipt
     } catch (error) {
-      if (error instanceof ApiFailure && error.status < 500) pendingIntents.delete(intent)
+      if (error instanceof ApiFailure && error.status < 500) {
+        pendingIntents.delete(intent)
+        if (actor && recovery && !recovery.reused && ![401,403,408,429].includes(error.status)) {
+          try {
+            forgetRecovery(factoryId, actor, recovery.entry)
+          } catch {
+            report(error, '操作未完成，原回执编号仍可查询。')
+            return
+          }
+        }
+      }
       if (!active) return
-      report(error, idempotent ? '提交结果未知。保持原表单再次提交可查询同一操作的结果。'
-        : '提交结果未知。请先刷新列表查看记录。')
+      report(error, recovery ? '提交结果未知。请在操作回执中查询。' : idempotent
+        ? '提交结果未知。保持原表单再次提交可查询同一操作的结果。' : '提交结果未知。请先刷新列表查看记录。')
     } finally {
       if (active) pending.value = false
     }

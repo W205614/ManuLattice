@@ -2,6 +2,8 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiFailure, errorMessage, factoryPath, request } from './api'
 import WorkQueue from './WorkQueue.vue'
+import ReceiptRecovery from './operations/ReceiptRecovery.vue'
+import RecallPanel from './quality/RecallPanel.vue'
 import type { FactoryAccess } from './types'
 import MembersPanel from './MembersPanel.vue'
 import AuditPanel from './AuditPanel.vue'
@@ -41,6 +43,7 @@ const modules = [
   { section: 'trace', label: '批次追溯', actions: ['TRACE'] },
   { section: 'quality', label: '过程检验与异常结算', actions: ['QUALITY_ENTRY', 'QUALITY_APPROVAL', 'PRODUCTION_EXCEPTION'] },
   { section: 'lot-quality', label: '批次隔离与处置', actions: ['QUALITY_ENTRY', 'QUALITY_APPROVAL'] },
+  { section: 'recalls', label: '质量召回', actions: ['QUALITY_ENTRY', 'QUALITY_APPROVAL', 'STOCK_OPERATIONS', 'PRODUCTION_EXECUTE', 'SALES_ORDERS'] },
   { section: 'corrections', label: '供应商整改', actions: ['CORRECTION_ENTRY', 'CORRECTION_REVIEW', 'CORRECTION_REPLY'] },
   { section: 'maintenance', label: '设备维护', actions: ['MAINTENANCE_VIEW'] },
   { section: 'reports', label: '运营报表', actions: ['OPERATIONS_REPORT'] },
@@ -104,6 +107,7 @@ onBeforeUnmount(() => read?.abort())
           </RouterLink>
         </template>
       </nav>
+      <ReceiptRecovery :factory-id="factoryId" :account-id="accountId" />
       <MembersPanel v-if="section === 'members' && scope.allowedActions.includes('MANAGE_MEMBERS')"
         :factory-id="factoryId" :account-id="accountId" @session-expired="emit('refreshSession')" />
       <AuditPanel v-else-if="section === 'audit' && scope.allowedActions.includes('VIEW_AUDIT')"
@@ -131,6 +135,8 @@ onBeforeUnmount(() => read?.abort())
         :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
       <LotQualityPanel v-else-if="section === 'lot-quality' && available(section)" :factory-id="factoryId"
         :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
+      <RecallPanel v-else-if="section === 'recalls' && available(section)" :factory-id="factoryId"
+        :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
       <CorrectionPanel v-else-if="section === 'corrections' && available(section)" :factory-id="factoryId"
         :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
       <MaintenancePanel v-else-if="section === 'maintenance' && available(section)" :factory-id="factoryId"
@@ -139,8 +145,10 @@ onBeforeUnmount(() => read?.abort())
         :time-zone="scope.factory.timeZone" @session-expired="emit('refreshSession')" />
       <InvestigationPanel v-else-if="section === 'investigations' && available(section)" :factory-id="factoryId"
         :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
+      <WorkQueue v-else-if="section==='work-queue' && ['PRODUCTION_PLAN','PRODUCTION_EXECUTE','STOCK_OPERATIONS','SALES_ORDERS','IQC_ENTRY','IQC_APPROVAL'].some(action=>scope?.allowedActions.includes(action as Action))"
+        key="full" :scope="scope" full @session-expired="emit('refreshSession')" />
       <div v-else-if="section" class="panel" role="alert">当前账号没有此操作权限。</div>
-      <WorkQueue v-else :scope="scope" @session-expired="emit('refreshSession')" />
+      <WorkQueue v-else key="preview" :scope="scope" @session-expired="emit('refreshSession')" />
     </template>
   </main>
 </template>

@@ -38,11 +38,7 @@ public class ManufacturingTrace {
         return query(factory,actor,target,"number",number,forward,offset,size);
     }
 
-    private Map<String,Object> query(UUID factory,UUID actor,Target target,String column,Object reference,boolean forward,int offset,int size) {
-        access.require(factory,actor,false,PLANNER,WAREHOUSE,QUALITY_INSPECTOR,QUALITY_APPROVER,OPERATOR,INVESTIGATOR);
-        var root=data.require("SELECT id,number FROM "+target.table+" WHERE factory_id=? AND "+column+"=?",factory,reference);
-        var id=BusinessData.id(root,"id");
-        var nodes=jdbc.queryForList("""
+    private static final String GRAPH = """
                 WITH RECURSIVE scope AS (SELECT ?::uuid AS factory_id,?::boolean AS forward),
                 edges(source_kind,source_id,dest_kind,dest_id) AS (
                     SELECT 'purchase',l.order_id,'receipt',l.receipt_id FROM goods_receipt_line l JOIN scope USING(factory_id)
@@ -66,7 +62,15 @@ public class ManufacturingTrace {
                 reached(kind,id) AS (
                     SELECT ?::text,?::uuid
                     UNION SELECT e.dest_kind,e.dest_id FROM reached r JOIN directed e ON (r.kind,r.id)=(e.source_kind,e.source_id)
-                ),
+                )
+                """;
+
+    private Map<String,Object> query(UUID factory,UUID actor,Target target,String column,Object reference,boolean forward,int offset,int size) {
+        access.require(factory,actor,false,PLANNER,WAREHOUSE,QUALITY_INSPECTOR,QUALITY_APPROVER,OPERATOR,INVESTIGATOR);
+        var root=data.require("SELECT id,number FROM "+target.table+" WHERE factory_id=? AND "+column+"=?",factory,reference);
+        var id=BusinessData.id(root,"id");
+        var nodes=jdbc.queryForList(GRAPH+"""
+                ,
                 display AS (
                     SELECT k.kind,k.id,l.number,l.state,
                         (SELECT coalesce(sum(b.on_hand),0)::text FROM stock_balance b WHERE (b.factory_id,b.lot_id)=(l.factory_id,l.id)) AS quantity,
@@ -101,6 +105,49 @@ public class ManufacturingTrace {
             if("execution".equals(node.get("kind"))) attachExecution(factory,node);
         }
         return Map.of("targetType",target.name(),"targetId",id,"targetNumber",root.get("number"),"forward",forward,"nodes",page,"hasMore",more);
+    }
+
+    List<Impact> recallImpact(UUID factory, UUID source) {
+        return jdbc.query(GRAPH+"""
+                , lots AS (
+                    SELECT l.factory_id,l.id,l.number,l.state,m.unit,coalesce(sum(b.on_hand),0) AS quantity
+                    FROM reached r JOIN scope ON r.kind='lot'
+                    JOIN stock_lot l ON (l.factory_id,l.id)=(scope.factory_id,r.id)
+                    JOIN material m ON (m.factory_id,m.id)=(l.factory_id,l.material_id)
+                    LEFT JOIN stock_balance b ON (b.factory_id,b.lot_id)=(l.factory_id,l.id)
+                    GROUP BY l.factory_id,l.id,l.number,l.state,m.unit
+                ), impacts AS (
+                    SELECT 'LOT' AS kind,l.id,l.number,l.unit,l.quantity,null::uuid AS execution_id,null::uuid AS work_id,
+                           (l.quantity>0 OR l.state='REWORK_HELD') AS actionable,
+                           ((l.quantity>0 AND l.state IN ('RELEASED','PENDING_INSPECTION')) OR l.state='REWORK_HELD') AS blocked
+                    FROM lots l
+                    UNION ALL
+                    SELECT 'LINE_SIDE',i.id,l.number||' / '||e.number,l.unit,i.issued-i.consumed-i.returned,e.id,e.work_order_id,true,true
+                    FROM lots l JOIN material_issue i ON (i.factory_id,i.lot_id)=(l.factory_id,l.id)
+                    JOIN execution_batch e ON (e.factory_id,e.id)=(i.factory_id,i.execution_id)
+                    WHERE i.issued>i.consumed+i.returned
+                    UNION ALL
+                    SELECT 'WIP',e.id,e.number,m.unit,e.target,e.id,e.work_order_id,
+                           e.state IN ('PLANNED','RUNNING'),e.state IN ('PLANNED','RUNNING')
+                    FROM reached r JOIN scope ON r.kind='execution'
+                    JOIN execution_batch e ON (e.factory_id,e.id)=(scope.factory_id,r.id)
+                    JOIN work_order w ON (w.factory_id,w.id)=(e.factory_id,e.work_order_id)
+                    JOIN material m ON (m.factory_id,m.id)=(w.factory_id,w.material_id)
+                    UNION ALL
+                    SELECT 'SHIPMENT',i.id,s.number,l.unit,i.quantity,null::uuid,null::uuid,true,false
+                    FROM lots l JOIN shipment_line i ON (i.factory_id,i.lot_id)=(l.factory_id,l.id)
+                    JOIN shipment s ON (s.factory_id,s.id)=(i.factory_id,i.shipment_id)
+                )
+                SELECT kind,id,number,unit,quantity::text,execution_id,work_id,actionable,blocked
+                FROM impacts ORDER BY kind,number,id
+                """, (row,index) -> new Impact(row.getString("kind"),row.getObject("id",UUID.class),row.getString("number"),
+                row.getString("unit"),row.getString("quantity"),row.getObject("execution_id",UUID.class),
+                row.getObject("work_id",UUID.class),row.getBoolean("actionable"),row.getBoolean("blocked")),factory,true,"lot",source);
+    }
+
+    record Impact(String kind, UUID id, String number, String unit, String quantity, UUID executionId,
+                  UUID workId, boolean actionable, boolean blocked) {
+        String key() { return kind+":"+id; }
     }
 
     private void attachExecution(UUID factory,Map<String,Object> node) {
