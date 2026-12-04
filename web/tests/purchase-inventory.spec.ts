@@ -31,14 +31,12 @@ async function inspect(entry: Page, approval: Page, supplierLot: string, good: s
   await expect(approval.getByRole('heading', { name: /^IQC-.*已批准$/ })).toBeVisible()
 }
 
-async function receive(page: Page, lot: string, amount: string, totals: string) {
+async function fillReceipt(page: Page, lot: string, amount: string) {
   await page.getByRole('button', { name: '登记到货', exact: true }).click()
   await page.getByLabel('到货采购行').selectOption({ index: 1 })
   await page.getByRole('combobox',{ name: '收货库位', exact: true }).selectOption({ label: 'STAGE2-A · 入厂库位' })
   await page.getByLabel('供应商批号').fill(lot)
   await page.getByLabel('到货数量').fill(amount)
-  await page.getByRole('button', { name: '确认收货' }).click()
-  await expect(page.getByRole('cell', { name: totals, exact: true })).toBeVisible()
 }
 
 test('采购 110 件、来料复检、供应商附件权限和 100/110 报表', async ({ browser }) => {
@@ -101,11 +99,26 @@ test('采购 110 件、来料复检、供应商附件权限和 100/110 报表', 
 
   await moduleLink(warehouse, '采购订单').click()
   await warehouse.getByRole('button', { name: /^查看PO-/ }).click()
-  await receive(warehouse, 'STAGE2-LOT-A', '60', '60 / 50')
+  await fillReceipt(warehouse, 'STAGE2-LOT-A', '60')
+  await warehouse.route('**/purchase-orders/*/receipts', async route => {
+    const response = await route.fetch()
+    expect(response.status()).toBe(200)
+    await route.abort('internetdisconnected')
+  }, { times: 1 })
+  await warehouse.getByRole('button', { name: '确认收货', exact: true }).click()
+  await expect(warehouse.getByRole('alert')).toContainText('提交结果未知')
+  await warehouse.getByRole('button', { name: '查询收货回执', exact: true }).click()
+  await expect(warehouse.getByRole('region', { name: '操作回执' })).toContainText('收货已入账')
+  const orderDetail = warehouse.getByRole('region', { name: '采购详情' })
+  await expect(orderDetail.getByRole('cell', { name: '60 / 50', exact: true })).toBeVisible()
+  await expect(orderDetail.getByRole('button', { name: '确认收货', exact: true })).toHaveCount(0)
   await moduleLink(entry, '来料检验').click()
   await moduleLink(qualityApproval, '来料检验').click()
   await inspect(entry, qualityApproval, 'STAGE2-LOT-A', '60', '0')
-  await receive(warehouse, 'STAGE2-LOT-B', '50', '110 / 0')
+  await fillReceipt(warehouse, 'STAGE2-LOT-B', '50')
+  await warehouse.getByRole('button', { name: '确认收货', exact: true }).click()
+  await expect(orderDetail.getByRole('cell', { name: '110 / 0', exact: true })).toBeVisible()
+  await expect(orderDetail.getByLabel('历史收货').getByRole('listitem')).toHaveCount(2)
   await inspect(entry, qualityApproval, 'STAGE2-LOT-B', '40', '10')
 
   await moduleLink(warehouse, '库存').click()

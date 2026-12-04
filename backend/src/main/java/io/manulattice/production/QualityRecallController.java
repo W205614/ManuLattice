@@ -150,21 +150,45 @@ class QualityRecallController {
         });
     }
 
-    @PostMapping("/{recall}/{action:refresh|submit|approve|return}")
+    @PostMapping("/{recall}/items/{item}/reopen")
+    @Transactional
+    public Object reopen(@PathVariable UUID factory,@PathVariable UUID recall,@PathVariable UUID item,
+                         @AuthenticationPrincipal(expression="username") String actor,@RequestHeader("Idempotency-Key") UUID key,
+                         @Valid @RequestBody Reopen input,HttpServletRequest request) {
+        var scope=access.require(factory,UUID.fromString(actor),true,QUALITY_INSPECTOR,QUALITY_APPROVER);
+        String reason=input.reason().strip();
+        return commands.once(scope,"reopen-quality-recall-item",key,List.of(recall,item,input.version(),reason),()->{
+            state(lockCase(factory,recall),"OPEN");
+            var row=itemVersion(factory,recall,item,input.version());
+            if(row.get("completed_at")==null) throw ApiException.conflict("RECALL_ITEM_OPEN","此影响项仍待处置。");
+            jdbc.update("""
+                    UPDATE quality_recall_item SET completed_at=NULL,evidence=NULL,version=version+1
+                    WHERE factory_id=? AND recall_id=? AND id=?
+                    """,factory,recall,item);
+            return commands.audit(scope,"QUALITY_RECALL_ITEM_REOPENED",item,input.version()+1,ApiError.requestId(request),
+                    Map.of("recallId",recall,"reason",reason,"previousEvidence",row.get("evidence"),
+                            "previousOwnerId",row.get("owner_id"),"previousCompletedAt",row.get("completed_at").toString()));
+        });
+    }
+
+    @PostMapping("/{recall}/{action:refresh|submit|approve|return|withdraw}")
     @Transactional
     public Object transition(@PathVariable UUID factory,@PathVariable UUID recall,@PathVariable String action,
                              @AuthenticationPrincipal(expression="username") String actor,@RequestHeader("Idempotency-Key") UUID key,
                              @Valid @RequestBody Decision input,HttpServletRequest request) {
         boolean review=action.equals("approve") || action.equals("return");
+        boolean withdraw=action.equals("withdraw");
         var scope=review ? access.require(factory,UUID.fromString(actor),true,QUALITY_APPROVER)
                 : access.require(factory,UUID.fromString(actor),true,QUALITY_INSPECTOR,QUALITY_APPROVER);
         String note=input.note()==null?"":input.note().strip();
         if(review && note.isEmpty()) throw ApiException.invalid("请填写审批意见。");
+        if(withdraw && note.isEmpty()) throw ApiException.invalid("请填写撤回原因。");
         return commands.once(scope,"quality-recall-"+action,key,List.of(recall,input.version(),note),()->{
             var header=lockCase(factory,recall);
             version(header,input.version());
-            state(header,review?"PENDING":"OPEN");
+            state(header,review || withdraw ? "PENDING" : "OPEN");
             UUID source=id(header,"source_lot_id");
+            if(withdraw && !scope.actor().equals(header.get("submitted_by"))) throw ApiException.forbidden();
             if(review) {
                 otherActor(scope.actor(),header.get("opened_by"));
                 otherActor(scope.actor(),header.get("submitted_by"));
@@ -187,8 +211,8 @@ class QualityRecallController {
                             WHERE factory_id=? AND id=?
                             """,scope.actor(),note,factory,recall);
                 }
-                case "return" -> jdbc.update("UPDATE quality_recall SET state='OPEN',submitted_by=NULL,decision_note=?,version=version+1 WHERE factory_id=? AND id=?",
-                        note,factory,recall);
+                case "return", "withdraw" -> jdbc.update("UPDATE quality_recall SET state='OPEN',submitted_by=NULL,decision_note=?,version=version+1 WHERE factory_id=? AND id=?",
+                        withdraw ? null : note,factory,recall);
                 default -> throw new IllegalStateException("Unexpected recall transition " + action);
             }
             return commands.audit(scope,"QUALITY_RECALL_"+action.toUpperCase(java.util.Locale.ROOT),recall,input.version()+1,
@@ -233,9 +257,14 @@ class QualityRecallController {
     }
 
     private Map<String,Object> checkItem(UUID factory,UUID recall,UUID item,long expected) {
+        var row=itemVersion(factory,recall,item,expected);
+        if(row.get("completed_at")!=null) throw ApiException.conflict("RECALL_ITEM_COMPLETED","此影响项已完成处置。");
+        return row;
+    }
+
+    private Map<String,Object> itemVersion(UUID factory,UUID recall,UUID item,long expected) {
         var row=data.require("SELECT * FROM quality_recall_item WHERE factory_id=? AND recall_id=? AND id=?",factory,recall,item);
         version(row,expected);
-        if(row.get("completed_at")!=null) throw ApiException.conflict("RECALL_ITEM_COMPLETED","此影响项已完成处置。");
         return row;
     }
 
@@ -246,5 +275,6 @@ class QualityRecallController {
     record Open(@NotNull UUID sourceLotId,@NotBlank @Size(max=1000) String reason) {}
     record Assign(@Min(1) long version,@NotBlank @Size(max=64) String owner) {}
     record Evidence(@Min(1) long version,@NotBlank @Size(max=1000) String evidence) {}
+    record Reopen(@Min(1) long version,@NotBlank @Size(max=1000) String reason) {}
     record Decision(@Min(1) long version,@Size(max=1000) String note) {}
 }

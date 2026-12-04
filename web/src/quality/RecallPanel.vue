@@ -29,10 +29,12 @@ const page = ref(0)
 const reason = ref('')
 const source = computed(() => typeof route.query.source === 'string' ? route.query.source : '')
 const selected = computed(() => typeof route.query.recall === 'string' ? route.query.recall : '')
-const editing = ref<{ item: Item; action: 'assign' | 'complete'; value: string }>()
+const editing = ref<{ item: Item; action: 'assign' | 'complete' | 'reopen'; value: string }>()
 const decision = ref('')
 const canReview = computed(() => approver && detail.value?.state === 'PENDING' &&
   detail.value.openedBy !== props.accountId && detail.value.submittedBy !== props.accountId)
+const canWithdraw = computed(() => quality && detail.value?.state === 'PENDING' &&
+  detail.value.submittedBy === props.accountId)
 const openItems = computed(() => detail.value?.items.filter(item => !item.completedAt).length ?? 0)
 
 async function load(next = page.value) {
@@ -57,17 +59,18 @@ async function create() {
 async function saveItem() {
   if (!editing.value || !detail.value) return
   const { item, action, value } = editing.value
-  const field = action === 'assign' ? 'owner' : 'evidence'
+  const field = { assign: 'owner', complete: 'evidence', reopen: 'reason' }[action]
   if (await submit(`/recalls/${detail.value.id}/items/${item.id}/${action}`, { version: item.version, [field]: value })) {
     editing.value = undefined
     await load()
   }
 }
 
-async function advance(action: 'refresh' | 'submit' | 'approve' | 'return') {
+async function advance(action: 'refresh' | 'submit' | 'approve' | 'return' | 'withdraw') {
   if (!detail.value) return
   if (await submit(`/recalls/${detail.value.id}/${action}`, { version: detail.value.version, note: decision.value })) {
     decision.value = ''
+    editing.value = undefined
     await load()
   }
 }
@@ -121,6 +124,10 @@ watch([selected, source], () => {
           <button type="button" :disabled="pending || !decision" @click="advance('return')">退回处置</button>
         </div>
       </form>
+      <form v-if="canWithdraw" class="stack" @submit.prevent="advance('withdraw')">
+        <label>撤回原因<textarea v-model.trim="decision" required maxlength="1000"></textarea></label>
+        <div><button :disabled="pending">撤回结案申请</button></div>
+      </form>
       <ul class="module-list" aria-label="召回影响项">
         <li v-for="item in detail.items" :key="item.id" class="stack">
           <div class="panel-heading">
@@ -137,11 +144,14 @@ watch([selected, source], () => {
               <button v-if="quality" :disabled="pending" @click="editing={item,action:'assign',value:item.owner??''}">分派</button>
               <button v-if="item.ownerId===accountId" :disabled="pending" @click="editing={item,action:'complete',value:''}">记录处置结果</button>
             </template>
+            <button v-if="quality && detail.state==='OPEN' && item.completedAt" :disabled="pending"
+              @click="editing={item,action:'reopen',value:''}">重新处置</button>
           </div>
-          <form v-if="editing?.item.id===item.id" class="stack" @submit.prevent="saveItem">
+          <form v-if="detail.state==='OPEN' && editing?.item.id===item.id" class="stack" @submit.prevent="saveItem">
             <label v-if="editing.action==='assign'">本厂负责人用户名<input v-model.trim="editing.value" required maxlength="64"></label>
+            <label v-else-if="editing.action==='reopen'">重新处置原因<textarea v-model.trim="editing.value" required maxlength="1000"></textarea></label>
             <label v-else>处置凭据<textarea v-model.trim="editing.value" required maxlength="1000"></textarea></label>
-            <div class="actions"><button class="primary" :disabled="pending">保存{{ editing.action==='assign' ? '分派' : '处置结果' }}</button>
+            <div class="actions"><button class="primary" :disabled="pending">{{ {assign:'保存分派',complete:'保存处置结果',reopen:'确认重新处置'}[editing.action] }}</button>
               <button type="button" @click="editing=undefined">取消</button></div>
           </form>
         </li>

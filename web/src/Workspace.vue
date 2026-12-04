@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiFailure, errorMessage, factoryPath, request } from './api'
 import WorkQueue from './WorkQueue.vue'
 import ReceiptRecovery from './operations/ReceiptRecovery.vue'
+import type { RecoveryIntent } from './operations/commandRecovery'
 import RecallPanel from './quality/RecallPanel.vue'
 import type { FactoryAccess } from './types'
 import MembersPanel from './MembersPanel.vue'
@@ -29,6 +30,10 @@ const emit = defineEmits<{ refreshSession: [] }>()
 const scope = ref<FactoryAccess>()
 const loading = ref(true)
 const problem = ref('')
+const receiptFormRevision = ref(0)
+const receiptSections: Record<RecoveryIntent['kind'], string> = {
+  receiving: 'orders', issue: 'production', report: 'production', shipment: 'sales',
+}
 let read: AbortController | undefined
 const modules = [
   { section: 'master', label: '主数据', actions: ['MASTER_DATA'] },
@@ -52,6 +57,10 @@ const modules = [
 
 function available(section: string) {
   return modules.find(module => module.section === section)?.actions.some(action => scope.value?.allowedActions.includes(action))
+}
+
+function refreshReceiptForm(kind: RecoveryIntent['kind']) {
+  if (props.section === receiptSections[kind]) receiptFormRevision.value++
 }
 
 async function load() {
@@ -107,7 +116,7 @@ onBeforeUnmount(() => read?.abort())
           </RouterLink>
         </template>
       </nav>
-      <ReceiptRecovery :factory-id="factoryId" :account-id="accountId" />
+      <ReceiptRecovery :factory-id="factoryId" :account-id="accountId" @confirmed="refreshReceiptForm" />
       <MembersPanel v-if="section === 'members' && scope.allowedActions.includes('MANAGE_MEMBERS')"
         :factory-id="factoryId" :account-id="accountId" @session-expired="emit('refreshSession')" />
       <AuditPanel v-else-if="section === 'audit' && scope.allowedActions.includes('VIEW_AUDIT')"
@@ -116,6 +125,7 @@ onBeforeUnmount(() => read?.abort())
         @session-expired="emit('refreshSession')" />
       <PurchasePanel v-else-if="(section === 'purchase' || section === 'orders') && available(section)"
         :key="section" :factory-id="factoryId" :section="section" :account-id="accountId" :actions="scope.allowedActions"
+        :receipt-revision="receiptFormRevision"
         @session-expired="emit('refreshSession')" />
       <InspectionPanel v-else-if="section === 'iqc' && available(section)" :factory-id="factoryId"
         :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
@@ -124,9 +134,9 @@ onBeforeUnmount(() => read?.abort())
       <ProductionSetupPanel v-else-if="section === 'production-setup' && available(section)"
         :factory-id="factoryId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
       <SalesPanel v-else-if="section === 'sales' && available(section)" :factory-id="factoryId"
-        :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
+        :receipt-revision="receiptFormRevision" :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
       <RunsPanel v-else-if="section === 'production' && available(section)" :factory-id="factoryId"
-        :account-id="accountId" :actions="scope.allowedActions" :time-zone="scope.factory.timeZone" @session-expired="emit('refreshSession')" />
+        :receipt-revision="receiptFormRevision" :account-id="accountId" :actions="scope.allowedActions" :time-zone="scope.factory.timeZone" @session-expired="emit('refreshSession')" />
       <FinalPanel v-else-if="section === 'fqc' && available(section)" :factory-id="factoryId"
         :account-id="accountId" :actions="scope.allowedActions" @session-expired="emit('refreshSession')" />
       <TracePanel v-else-if="section === 'trace' && available(section)" :factory-id="factoryId" :can-disposition="!!available('lot-quality')"

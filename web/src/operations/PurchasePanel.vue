@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { states, useOperations } from './useOperations'
 import type { Document } from './useOperations'
 import CatalogSelect from './CatalogSelect.vue'
 import type { Action } from '../types'
 import { useRoute } from 'vue-router'
 
-const props = defineProps<{ factoryId: string; section: 'purchase' | 'orders'; accountId: string; actions: Action[] }>()
+const props = defineProps<{ factoryId: string; section: 'purchase' | 'orders'; accountId: string; actions: Action[]; receiptRevision: number }>()
 const emit = defineEmits<{ sessionExpired: [] }>()
 const { read, submit, loading, pending, problem, result } = useOperations(props.factoryId, () => emit('sessionExpired'), props.accountId)
 const applications = props.section === 'purchase'
@@ -110,6 +110,11 @@ async function receive() {
 }
 
 onMounted(async () => { await reload(); if (applications && canBuy && route.query.demandLine) edit() })
+watch(() => props.receiptRevision, () => {
+  deliveries.value = []
+  reasonAction.value = undefined
+  void reload()
+})
 </script>
 
 <template>

@@ -6,7 +6,7 @@ import { states, useOperations } from '../operations/useOperations'
 import type { Document } from '../operations/useOperations'
 import CatalogSelect from '../operations/CatalogSelect.vue'
 
-const props=defineProps<{factoryId:string;accountId:string;actions:Action[];timeZone:string}>()
+const props=defineProps<{factoryId:string;accountId:string;actions:Action[];timeZone:string;receiptRevision:number}>()
 const emit=defineEmits<{sessionExpired:[]}>()
 const {read,submit,loading,pending,problem,result}=useOperations(props.factoryId,()=>emit('sessionExpired'),props.accountId)
 const planner=props.actions.includes('PRODUCTION_PLAN')
@@ -132,6 +132,10 @@ watch(()=>[route.query.work,route.query.run],([workId,runId])=>{
   run.value=undefined
   void load(0,typeof workId==='string'?workId:undefined,typeof runId==='string'?runId:undefined,0)
 },{immediate:true})
+watch(()=>props.receiptRevision,()=>{
+  command.value=undefined
+  void load()
+})
 watch(command, value => { if(value) commandForm.value?.focus() }, {flush:'post'})
 </script>
 

@@ -229,7 +229,7 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     await post(inspector,'/final-inspections/'+final.id+'/submit',{version:1,passed:true,evidence:'终检合格'})
     await post(quality,'/final-inspections/'+final.id+'/approve',{version:2})
     const shipmentPath='/sales-lines/'+line.id+'/shipments'
-    if(index===0) {
+    {
       await warehouse.goto('/factories/'+factoryId+'/sales?order='+order.id)
       await warehouse.getByRole('button',{name:'登记发货',exact:true}).click()
       await warehouse.getByRole('combobox',{name:'放行成品批',exact:true}).selectOption(finished+'|'+location.id)
@@ -244,29 +244,34 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
       },{times:1})
       await warehouse.getByRole('button',{name:'确认发货',exact:true}).click()
       await expect(warehouse.getByRole('alert')).toContainText('提交结果未知')
-      await warehouse.reload()
       const receipt=warehouse.getByRole('region',{name:'操作回执'})
+      if(index===1) {
+        await warehouse.reload()
+        await warehouse.getByRole('button',{name:'退出登录',exact:true}).click()
+        await warehouse.getByLabel('用户名',{exact:true}).fill('web3-warehouse')
+        await warehouse.getByLabel('口令',{exact:true}).fill(memberPassword)
+        await warehouse.getByRole('button',{name:'登录',exact:true}).click()
+      } else {
+        await expect(warehouse.getByRole('button',{name:'确认发货',exact:true})).toBeVisible()
+      }
       await expect(receipt.getByRole('button',{name:'查询发货回执',exact:true})).toBeVisible()
-      await warehouse.getByRole('button',{name:'退出登录',exact:true}).click()
-      await warehouse.getByLabel('用户名',{exact:true}).fill('web3-warehouse')
-      await warehouse.getByLabel('口令',{exact:true}).fill(memberPassword)
-      await warehouse.getByRole('button',{name:'登录',exact:true}).click()
       await receipt.getByRole('button',{name:'查询发货回执',exact:true}).click()
       const { committed,recoveryKey }=outcome
       if(!committed || !recoveryKey) throw new Error('Expected the shipment to have reached the database')
       await expect(receipt).toContainText('发货已入账')
       await expect(receipt).toContainText(committed.id)
-      expect((await sales.request.get(base+'/command-receipts/shipment/'+recoveryKey)).status()).toBe(403)
-      const otherWarehouse=await worker('web3-warehouse-other','WAREHOUSE')
-      const otherReceipt=await get<{receipt:Result|null}>(otherWarehouse,'/command-receipts/shipment/'+recoveryKey)
-      expect(otherReceipt.receipt).toBeNull()
+      await expect(warehouse.getByRole('button',{name:'确认发货',exact:true})).toHaveCount(0)
+      if(index===0) {
+        await expect(warehouse.getByText('订购 100 · 已发 60 · 待发 40',{exact:true})).toBeVisible()
+        expect((await sales.request.get(base+'/command-receipts/shipment/'+recoveryKey)).status()).toBe(403)
+        const otherWarehouse=await worker('web3-warehouse-other','WAREHOUSE')
+        const otherReceipt=await get<{receipt:Result|null}>(otherWarehouse,'/command-receipts/shipment/'+recoveryKey)
+        expect(otherReceipt.receipt).toBeNull()
+      }
       const persisted=await get<{shipments:{id:string;quantity:string}[]}>(sales,'/sales-orders/'+order.id)
-      expect(persisted.shipments).toEqual([expect.objectContaining({id:committed.id,quantity:'60'})])
+      expect(persisted.shipments).toHaveLength(index+1)
+      expect(persisted.shipments).toContainEqual(expect.objectContaining({id:committed.id,quantity}))
       shipments.push(committed.id)
-    } else {
-      const shipment=await post(warehouse,shipmentPath,
-        {version:line.version+index,lines:[{lotId:finished,locationId:location.id,quantity}]})
-      shipments.push(shipment.id)
     }
     if(index===0) {
       if(process.env.MANULATTICE_E2E_AGENT) {
@@ -366,10 +371,43 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
   await expect(recallPanel.getByRole('button',{name:'提交结案审批',exact:true})).toBeEnabled()
   await recallPanel.getByRole('button',{name:'提交结案审批',exact:true}).click()
   await expect(recallPanel.getByRole('heading',{name:/RECALL-.*待审批/})).toBeVisible()
+  const recallPath='/recalls/'+recallId
+  const pendingRecall=await get<Result>(inspector,recallPath)
+  await post(quality,recallPath+'/withdraw',{version:pendingRecall.version,note:'由审批人尝试撤回'},403)
+  await post(inspector,recallPath+'/withdraw',{version:pendingRecall.version-1,note:'前一版本不能撤回'},409)
+  await recallPanel.getByLabel('撤回原因').fill('客户响应凭据需补充')
+  await recallPanel.getByRole('button',{name:'撤回结案申请',exact:true}).click()
+  await expect(recallPanel.getByRole('heading',{name:/RECALL-.*处置中/})).toBeVisible()
+  const saleRecall=await get<{items:Result[]}>(sales,recallPath)
+  const [saleItem]=saleRecall.items
+  if(!saleItem) throw new Error('Missing assigned recall item')
+  const itemPath=recallPath+'/items/'+saleItem.id+'/reopen'
+  await post(sales,itemPath,{version:saleItem.version,reason:'销售岗尝试重开'},403)
+  await shipmentItem.getByRole('button',{name:'重新处置',exact:true}).click()
+  await shipmentItem.getByLabel('重新处置原因').fill('补录客户签收证明')
+  await shipmentItem.getByRole('button',{name:'确认重新处置',exact:true}).click()
+  await expect(shipmentItem).toContainText('待处置')
+  await expect(recallPanel.getByRole('button',{name:'提交结案审批',exact:true})).toBeDisabled()
+  await sales.reload()
+  await salesItems.getByRole('button',{name:'记录处置结果',exact:true}).click()
+  await salesItems.getByLabel('处置凭据').fill('已核对客户签收证明和受影响 40 件')
+  await salesItems.getByRole('button',{name:'保存处置结果',exact:true}).click()
+  await expect(salesItems).toContainText('已处置')
+  await inspector.getByRole('button',{name:'刷新召回单',exact:true}).click()
+  await expect(shipmentItem).toContainText('已核对客户签收证明和受影响 40 件')
+  await recallPanel.getByRole('button',{name:'提交结案审批',exact:true}).click()
+  await expect(recallPanel.getByRole('heading',{name:/RECALL-.*待审批/})).toBeVisible()
   await quality.goto('/factories/'+factoryId+'/recalls?recall='+recallId)
   await quality.getByLabel('审批意见').fill('核对两条处置凭据，批准结案')
   await quality.getByRole('button',{name:'批准结案',exact:true}).click()
   await expect(quality.getByRole('heading',{name:/RECALL-.*已结案/})).toBeVisible()
+  const audit=await get<{action:string; objectId:string; summary:string}[]>(admin,'/audit?size=30')
+  const reopened=audit.find(event=>event.objectId===saleItem.id && event.action==='QUALITY_RECALL_ITEM_REOPENED')
+  expect(JSON.parse(reopened?.summary??'null')).toMatchObject({
+    reason:'补录客户签收证明', previousEvidence:'已核对合成客户通知回执和发货数量 40 件',
+  })
+  const withdrawn=audit.find(event=>event.objectId===recallId && event.action==='QUALITY_RECALL_WITHDRAW')
+  expect(JSON.parse(withdrawn?.summary??'null')).toMatchObject({note:'客户响应凭据需补充'})
 
   const soon=new Date(Date.now()+3*86_400_000).toISOString().slice(0,10)
   for(let i=0;i<21;i++) {

@@ -5,6 +5,7 @@ import { forgetRecovery, recoveryIntents, recoveryLabel, recoveryVersion } from 
 import type { RecoveryIntent } from './commandRecovery'
 
 const props = defineProps<{ factoryId: string; accountId: string }>()
+const emit = defineEmits<{ confirmed: [kind: RecoveryIntent['kind']] }>()
 const entries = computed(() => {
   void recoveryVersion.value
   try {
@@ -30,6 +31,7 @@ async function check(entry: RecoveryIntent) {
     if (receipt) {
       confirmed.value = { ...receipt, kind: entry.kind }
       forgetRecovery(props.factoryId, props.accountId, entry)
+      emit('confirmed', entry.kind)
     } else {
       message.value = '尚未查到回执。原操作可能仍在处理。重新填写同一表单内容提交时会沿用原回执编号。'
     }

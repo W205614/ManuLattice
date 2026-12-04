@@ -6,7 +6,7 @@ import { states, useOperations } from '../operations/useOperations'
 import type { Document } from '../operations/useOperations'
 import CatalogSelect from '../operations/CatalogSelect.vue'
 
-const props=defineProps<{ factoryId: string; accountId: string; actions: Action[] }>()
+const props=defineProps<{ factoryId: string; accountId: string; actions: Action[]; receiptRevision: number }>()
 const emit=defineEmits<{ sessionExpired: [] }>()
 const { read,submit,loading,pending,problem,result }=useOperations(props.factoryId,()=>emit('sessionExpired'),props.accountId)
 const sales=props.actions.includes('SALES_ORDERS')
@@ -84,6 +84,10 @@ watch(()=>route.query.order,order=>{
   lineAction.value=undefined
   void load(0,typeof order==='string'?order:undefined)
 },{immediate:true})
+watch(()=>props.receiptRevision,()=>{
+  lineAction.value=undefined
+  void load()
+})
 </script>
 
 <template>
