@@ -13,10 +13,11 @@ const localTime = new Intl.DateTimeFormat('zh-CN', { timeZone, dateStyle: 'short
 
 interface Production { id: string; number: string; workId: string; operation?: string; startsAt?: string; status: keyof typeof statuses }
 interface Delivery { id: string; number: string; customer: string; dueDate: string; overdue: boolean; upcoming: boolean }
+interface Receiving { id: string; number: string; supplier: string; remaining: string; state: 'SENT' | 'PARTIAL' }
 interface Incoming { id: string; number: string; lotNumber: string; materialCode: string; state: 'DRAFT' | 'PENDING' }
 interface Downtime { id: string; taskId: string; code: string; name: string; kind: 'PLANNED' | 'ACTUAL'; startsAt: string }
 interface Recall { id: string; number: string; state: string; lotNumber: string; pendingItems: number }
-interface Queue { production: Production[]; deliveries: Delivery[]; incoming: Incoming[]; downtime: Downtime[]; recalls: Recall[] }
+interface Queue { production: Production[]; deliveries: Delivery[]; receiving: Receiving[]; incoming: Incoming[]; downtime: Downtime[]; recalls: Recall[] }
 
 const statuses = { REPORT: '工序执行中', FINISH: '待完工入库', SCHEDULE: '待预约', MISSED: '预约已过期', BOOKED: '已预约' }
 const shortcuts = [
@@ -41,6 +42,7 @@ const shortcuts = [
 const availableShortcuts = shortcuts.filter(item => accountActions.includes(item.action))
 const categories = [
   { key: 'production', label: '生产执行', actions: ['PRODUCTION_PLAN', 'PRODUCTION_EXECUTE'] },
+  { key: 'receiving', label: '待收货', actions: ['RECEIVING'] },
   { key: 'deliveries', label: '交付风险', actions: ['PRODUCTION_PLAN', 'SALES_ORDERS', 'SHIPMENT'] },
   { key: 'incoming', label: '来料检验', actions: ['IQC_ENTRY', 'IQC_APPROVAL'] },
   { key: 'downtime', label: '设备停机', actions: ['PRODUCTION_PLAN'] },
@@ -56,12 +58,14 @@ const hasMore = ref(false)
 const pageSize = 20
 const items = computed(() => {
   if (!queue.value) return []
-  const { production, deliveries, incoming, downtime, recalls } = queue.value
+  const { production, deliveries, receiving, incoming, downtime, recalls } = queue.value
   return [
     ...downtime.map(row => ({ id: row.id, title: `${row.code} · ${row.name}`, context: '开始于 ' + localTime.format(new Date(row.startsAt)),
       status: row.kind === 'ACTUAL' ? '实际停机' : '计划停机', priority: row.kind === 'ACTUAL', section: 'maintenance', query: { task: row.taskId } })),
     ...deliveries.map(row => ({ id: row.id, title: `${row.number} · ${row.customer}`, context: '承诺日期 ' + row.dueDate,
       status: row.overdue ? '逾期待发' : row.upcoming ? '排产或停机风险' : '今日到期', priority: row.overdue || row.upcoming, section: 'sales', query: { order: row.id } })),
+    ...receiving.map(row => ({ id: row.id, title: `${row.number} · ${row.supplier}`, context: '待收 ' + row.remaining,
+      status: row.state === 'PARTIAL' ? '部分收货' : '待收货', priority: false, section: 'orders', query: { order: row.id } })),
     ...production.map(row => ({ id: row.id, title: row.number, context: [row.operation, row.startsAt && localTime.format(new Date(row.startsAt))].filter(Boolean).join(' · '),
       status: statuses[row.status], priority: row.status === 'MISSED', section: 'production', query: { work: row.workId, run: row.id } })),
     ...incoming.map(row => ({ id: row.id, title: `${row.number} · ${row.materialCode}`, context: row.lotNumber,
@@ -79,7 +83,7 @@ async function load(nextPage = page.value) {
       `/work-queue/${selected}?offset=${nextPage * pageSize}&size=${pageSize}`,
     ))
     if (!next) return
-    queue.value = { production: [], deliveries: [], incoming: [], downtime: [], recalls: [], [selected]: next.items }
+    queue.value = { production: [], deliveries: [], receiving: [], incoming: [], downtime: [], recalls: [], [selected]: next.items }
     count.value = next.total
     page.value = nextPage
     hasMore.value = next.hasMore

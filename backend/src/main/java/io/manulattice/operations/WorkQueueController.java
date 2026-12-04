@@ -34,7 +34,8 @@ class WorkQueueController {
     public Queue queue(@PathVariable UUID factory, @AuthenticationPrincipal(expression = "username") String actor) {
         var scope=scope(factory,actor);
         return new Queue(preview(scope,Category.production),preview(scope,Category.deliveries),
-                preview(scope,Category.incoming),preview(scope,Category.downtime),preview(scope,Category.recalls));
+                preview(scope,Category.incoming),preview(scope,Category.downtime),preview(scope,Category.recalls),
+                preview(scope,Category.receiving));
     }
 
     @GetMapping("/api/v1/factories/{factory}/work-queue/{category}")
@@ -62,6 +63,7 @@ class WorkQueueController {
         return switch(category) {
             case production -> roles.contains(PLANNER) || roles.contains(OPERATOR);
             case deliveries -> roles.contains(PLANNER) || roles.contains(SALES) || roles.contains(WAREHOUSE);
+            case receiving -> roles.contains(WAREHOUSE);
             case incoming -> roles.contains(QUALITY_INSPECTOR) || roles.contains(QUALITY_APPROVER);
             case downtime -> roles.contains(PLANNER);
             case recalls -> roles.stream().anyMatch(role->role==QUALITY_INSPECTOR || role==QUALITY_APPROVER || role==WAREHOUSE || role==OPERATOR || role==SALES);
@@ -74,6 +76,7 @@ class WorkQueueController {
         return switch(category) {
             case production -> production(factory,roles.contains(PLANNER),offset,size);
             case deliveries -> deliveries(factory,offset,size);
+            case receiving -> receiving(factory,offset,size);
             case incoming -> incoming(factory,scope.actor(),roles.contains(QUALITY_INSPECTOR),roles.contains(QUALITY_APPROVER),offset,size);
             case downtime -> downtime(factory,offset,size);
             case recalls -> recalls(factory,scope.actor(),roles.contains(QUALITY_INSPECTOR) || roles.contains(QUALITY_APPROVER),roles.contains(QUALITY_APPROVER),offset,size);
@@ -171,8 +174,27 @@ class WorkQueueController {
                 """,quality,actor,factory,quality,approver,actor,actor,size,offset);
     }
 
-    enum Category { production, deliveries, incoming, downtime, recalls }
+    private List<Map<String,Object>> receiving(UUID factory,int offset,int size) {
+        return jdbc.queryForList("""
+                SELECT p.id,p.number,p.state,s.name AS supplier,balance.remaining,count(*) OVER() AS total
+                FROM purchase_order p JOIN supplier s ON (p.factory_id,p.supplier_id)=(s.factory_id,s.id)
+                JOIN LATERAL (
+                    SELECT string_agg(q.quantity::text || ' ' || q.unit,'、' ORDER BY q.unit) AS remaining
+                    FROM (
+                        SELECT m.unit,sum(l.quantity-l.received) AS quantity
+                        FROM purchase_order_line l JOIN material m ON (l.factory_id,l.material_id)=(m.factory_id,m.id)
+                        WHERE l.factory_id=p.factory_id AND l.order_id=p.id AND l.received<l.quantity
+                        GROUP BY m.unit
+                    ) q
+                ) balance ON balance.remaining IS NOT NULL
+                WHERE p.factory_id=? AND p.state IN ('SENT','PARTIAL')
+                ORDER BY p.sent_at,p.id LIMIT ? OFFSET ?
+                """,factory,size,offset);
+    }
+
+    enum Category { production, deliveries, incoming, downtime, recalls, receiving }
     record Page(long total,boolean hasMore,List<Map<String,Object>> items) {}
     record Queue(List<Map<String, Object>> production, List<Map<String, Object>> deliveries,
-                 List<Map<String, Object>> incoming, List<Map<String, Object>> downtime,List<Map<String,Object>> recalls) {}
+                 List<Map<String, Object>> incoming, List<Map<String, Object>> downtime,List<Map<String,Object>> recalls,
+                 List<Map<String,Object>> receiving) {}
 }

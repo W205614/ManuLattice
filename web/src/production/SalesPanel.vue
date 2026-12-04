@@ -4,9 +4,10 @@ import { useRoute } from 'vue-router'
 import type { Action } from '../types'
 import { states, useOperations } from '../operations/useOperations'
 import type { Document } from '../operations/useOperations'
+import type { ConfirmedRecovery } from '../operations/commandRecovery'
 import CatalogSelect from '../operations/CatalogSelect.vue'
 
-const props=defineProps<{ factoryId: string; accountId: string; actions: Action[]; receiptRevision: number }>()
+const props=defineProps<{ factoryId: string; accountId: string; actions: Action[]; confirmedRecovery?: ConfirmedRecovery }>()
 const emit=defineEmits<{ sessionExpired: [] }>()
 const { read,submit,loading,pending,problem,result }=useOperations(props.factoryId,()=>emit('sessionExpired'),props.accountId)
 const sales=props.actions.includes('SALES_ORDERS')
@@ -34,6 +35,13 @@ async function load(next=page.value, id=current.value?.id) {
     id?get<Sale>('/sales-orders/'+id):undefined,
   ]))
   if(loaded) { [list.value,current.value]=loaded; page.value=next }
+}
+
+function select(id:string) {
+  current.value=undefined
+  draft.value=false
+  lineAction.value=undefined
+  void load(page.value,id)
 }
 
 function edit(record?:Sale) {
@@ -69,7 +77,8 @@ async function act() {
   else if(kind==='close') response=await submit(path+'/short-close',{version:line.version,reason:options.reason})
   else {
     const [lotId,locationId]=options.balance.split('|')
-    response=await submit(path+'/shipments',{version:line.version,lines:[{lotId,locationId,quantity:options.quantity}]})
+    response=await submit(path+'/shipments',{version:line.version,lines:[{lotId,locationId,quantity:options.quantity}]},
+      'POST',true,current.value?.number)
   }
   if(response) { lineAction.value=undefined; await load() }
 }
@@ -84,8 +93,9 @@ watch(()=>route.query.order,order=>{
   lineAction.value=undefined
   void load(0,typeof order==='string'?order:undefined)
 },{immediate:true})
-watch(()=>props.receiptRevision,()=>{
-  lineAction.value=undefined
+watch(()=>props.confirmedRecovery,recovery=>{
+  if(recovery?.kind!=='shipment'||recovery.documentId!==current.value?.id) return
+  if(lineAction.value?.kind==='ship'&&lineAction.value.line.id===recovery.subjectId) lineAction.value=undefined
   void load()
 })
 </script>
@@ -116,7 +126,7 @@ watch(()=>props.receiptRevision,()=>{
       <table><thead><tr><th>订单</th><th>客户</th><th>承诺日期</th><th>状态</th><th>操作</th></tr></thead><tbody>
         <tr v-for="record in list.slice(0,20)" :key="record.id"><th scope="row">{{ record.number }}</th>
           <td>{{ record.customerName }}</td><td>{{ record.dueDate.slice(0,10) }}</td><td>{{ states[record.state] }}</td>
-          <td><button :disabled="pending" @click="draft=false; lineAction=undefined; load(page,record.id)">查看{{ record.number }}</button></td></tr>
+          <td><button :disabled="pending" @click="select(record.id)">查看{{ record.number }}</button></td></tr>
       </tbody></table>
     </div>
     <p v-else>暂无客户订单。</p>

@@ -32,6 +32,15 @@ async function load(next = page.value, id = item.value?.id) {
   if (loaded) { [rows.value, item.value] = loaded; page.value = next }
 }
 
+function select(id: string) {
+  item.value = undefined
+  text.value = ''
+  disposition.value = ''
+  shared.value = true
+  allowModel.value = false
+  void load(page.value, id)
+}
+
 async function create() {
   const receipt = await submit(base, { lotId: lotId.value, title: title.value, problem: description.value })
   if (receipt) {
@@ -83,7 +92,7 @@ onMounted(() => void load())
       <div><button type="submit" :disabled="pending">保存整改草稿</button></div>
     </form>
     <ul v-if="rows.length" class="module-list">
-      <li v-for="row in rows" :key="row.id"><button @click="text = ''; disposition = ''; load(page, row.id)">{{ row.title }} · {{ states[row.state] }}</button></li>
+      <li v-for="row in rows" :key="row.id"><button @click="select(row.id)">{{ row.title }} · {{ states[row.state] }}</button></li>
     </ul>
     <p v-else-if="!loading">当前页暂无整改。</p>
     <div class="actions">

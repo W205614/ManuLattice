@@ -4,9 +4,10 @@ import { useRoute } from 'vue-router'
 import type { Action } from '../types'
 import { states, useOperations } from '../operations/useOperations'
 import type { Document } from '../operations/useOperations'
+import type { ConfirmedRecovery } from '../operations/commandRecovery'
 import CatalogSelect from '../operations/CatalogSelect.vue'
 
-const props=defineProps<{factoryId:string;accountId:string;actions:Action[];timeZone:string;receiptRevision:number}>()
+const props=defineProps<{factoryId:string;accountId:string;actions:Action[];timeZone:string;confirmedRecovery?:ConfirmedRecovery}>()
 const emit=defineEmits<{sessionExpired:[]}>()
 const {read,submit,loading,pending,problem,result}=useOperations(props.factoryId,()=>emit('sessionExpired'),props.accountId)
 const planner=props.actions.includes('PRODUCTION_PLAN')
@@ -66,6 +67,12 @@ function openWork(id:string) {
   void load(page.value,id,undefined,0)
 }
 
+function openRun(id:string) {
+  command.value=undefined
+  run.value=undefined
+  void load(page.value,work.value?.id,id)
+}
+
 function open(mode:Mode,id:string,version=0) {
   command.value={mode,id,version}
   Object.assign(form,{quantity:'',good:'',bad:'0',reason:'',locationId:'',deviceId:'',start:'',end:'',
@@ -115,7 +122,7 @@ async function apply() {
     case 'complete':path=step+'/complete';body={version,reason:form.reason};break
     case 'finish':path=execution+'/finish';body={version,locationId:form.locationId,reason:form.reason};break
   }
-  const receipt=await submit(path,body)
+  const receipt=await submit(path,body,'POST',true,run.value?.number)
   if(receipt){command.value=undefined;await load(page.value,work.value?.id,mode==='new'?receipt.id:run.value?.id)}
 }
 
@@ -132,8 +139,9 @@ watch(()=>[route.query.work,route.query.run],([workId,runId])=>{
   run.value=undefined
   void load(0,typeof workId==='string'?workId:undefined,typeof runId==='string'?runId:undefined,0)
 },{immediate:true})
-watch(()=>props.receiptRevision,()=>{
-  command.value=undefined
+watch(()=>props.confirmedRecovery,recovery=>{
+  if(!recovery||(recovery.kind!=='issue'&&recovery.kind!=='report')||recovery.documentId!==run.value?.id) return
+  if(command.value?.mode===recovery.kind&&command.value.id===recovery.subjectId) command.value=undefined
   void load()
 })
 watch(command, value => { if(value) commandForm.value?.focus() }, {flush:'post'})
@@ -157,7 +165,7 @@ watch(command, value => { if(value) commandForm.value?.focus() }, {flush:'post'}
       <h3>{{ work.number }} · BOM 第 {{ work.bomRevision }} 版 · 路线第 {{ work.routeRevision }} 版</h3>
       <div class="actions">
         <button v-for="batch in batches.slice(0,20)" :key="batch.id" :disabled="pending" :aria-pressed="run?.id===batch.id"
-          @click="command=undefined;load(page,work.id,batch.id)">
+          @click="openRun(batch.id)">
           查看{{ batch.number }} · {{ batch.target }} 件</button>
         <button v-if="planner && work.state!=='CLOSED' && work.target!==work.allocated" class="primary" :disabled="pending"
           @click="open('new',work.id,work.version)">新建执行批</button>

@@ -34,7 +34,8 @@ export function useOperations(factoryId: string, expired: () => void, actor?: st
     }
   }
 
-  async function submit(path: string, body: object = {}, method: 'POST' | 'PUT' = 'POST', idempotent = true) {
+  async function submit(path: string, body: object = {}, method: 'POST' | 'PUT' = 'POST', idempotent = true,
+    documentNumber?: string) {
     if (pending.value) return
     const intentBody = body instanceof FormData
       ? [...body.entries()].map(([name, value]) => [name, value instanceof File ? [value.name, value.size, value.lastModified] : value])
@@ -47,7 +48,7 @@ export function useOperations(factoryId: string, expired: () => void, actor?: st
     try {
       if (actor && idempotent && method === 'POST') {
         try {
-          recovery = await prepareRecovery(factoryId, actor, path, intent)
+          recovery = await prepareRecovery(factoryId, actor, path, intent, documentNumber)
         } catch {
           problem.value = '浏览器无法保存回执编号。本次操作尚未发送。'
           return

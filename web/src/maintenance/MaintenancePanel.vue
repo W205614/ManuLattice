@@ -40,6 +40,16 @@ async function load(next = page.value, id = current.value?.id) {
   }
 }
 
+function select(id?: string, next = page.value) {
+  current.value = undefined
+  intervals.value = []
+  impact.value = undefined
+  note.value = ''
+  Object.assign(stop, { start: '', end: '' })
+  Object.assign(spare, { lotId: '', locationId: '', quantity: '' })
+  void load(next, id)
+}
+
 async function create() {
   const receipt = await submit(base, { ...task, dueDate: task.kind === 'REPAIR' ? null : task.dueDate,
     intervalDays: task.kind === 'REPAIR' || !task.intervalDays ? null : Number(task.intervalDays) })
@@ -61,9 +71,7 @@ async function inspect(row: Downtime) {
 
 const displayTime = new Intl.DateTimeFormat('zh-CN', { timeZone: props.timeZone, dateStyle: 'short', timeStyle: 'short' })
 watch(() => route.query.task, id => {
-  current.value = undefined
-  impact.value = undefined
-  void load(0, typeof id === 'string' ? id : undefined)
+  select(typeof id === 'string' ? id : undefined, 0)
 }, { immediate: true })
 </script>
 
@@ -85,7 +93,7 @@ watch(() => route.query.task, id => {
     <div class="table-scroll"><table>
       <thead><tr><th>设备</th><th>任务</th><th>到期日</th><th>状态</th></tr></thead>
       <tbody><tr v-for="row in tasks" :key="row.id">
-        <td>{{ row.deviceCode }}</td><th scope="row"><button @click="note = ''; impact = undefined; load(page, row.id)">{{ labels[row.kind] }} · {{ row.description }}</button></th>
+        <td>{{ row.deviceCode }}</td><th scope="row"><button @click="select(row.id)">{{ labels[row.kind] }} · {{ row.description }}</button></th>
         <td>{{ row.dueDate ?? '—' }}</td><td>{{ states[row.state] }}</td>
       </tr></tbody></table></div>
     <p v-if="!loading && !tasks.length">暂无设备维护任务。</p>

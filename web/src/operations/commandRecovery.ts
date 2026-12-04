@@ -8,7 +8,9 @@ const routes = [
 ] as const
 
 type Kind = typeof routes[number]['kind']
-export interface RecoveryIntent { key: string; fingerprint: string; kind: Kind; createdAt: string }
+export interface RecoveryIntent { key: string; fingerprint: string; kind: Kind; createdAt: string; documentNumber?: string }
+export interface RecoveryTarget { documentId: string; documentNumber: string; subjectId: string }
+export interface ConfirmedRecovery extends RecoveryTarget { kind: Kind }
 
 export const recoveryVersion = ref(0)
 const prefix = 'manulattice.receipt.'
@@ -36,7 +38,7 @@ export function recoveryIntents(factory: string, actor: string): RecoveryIntent[
   return entries.sort((a,b) => a.createdAt.localeCompare(b.createdAt))
 }
 
-export async function prepareRecovery(factory: string, actor: string, path: string, intent: string) {
+export async function prepareRecovery(factory: string, actor: string, path: string, intent: string, documentNumber?: string) {
   const route = routes.find(entry => entry.path.test(path))
   if (!route) return undefined
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(intent))
@@ -44,7 +46,7 @@ export async function prepareRecovery(factory: string, actor: string, path: stri
   const slot = storageScope(factory,actor) + fingerprint
   const existing = localStorage.getItem(slot)
   if (existing) return { entry: JSON.parse(existing) as RecoveryIntent, reused: true }
-  const entry = { key: crypto.randomUUID(), fingerprint, kind: route.kind, createdAt: new Date().toISOString() }
+  const entry = { key: crypto.randomUUID(), fingerprint, kind: route.kind, createdAt: new Date().toISOString(), documentNumber }
   localStorage.setItem(slot, JSON.stringify(entry))
   recoveryVersion.value++
   return { entry, reused: false }

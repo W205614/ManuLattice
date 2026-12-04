@@ -24,6 +24,21 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
   const admin=await login('manufacture-admin',password)
   const factoryId=await admin.getByRole('combobox',{name:'切换工厂'}).inputValue()
   const base='/api/v1/factories/'+factoryId
+  async function recoverRunCommand(page:Page,path:string,label:string,submitLabel:string,runNumber:string) {
+    await page.route('**'+path,async route=>{
+      const response=await route.fetch()
+      expect(response.status()).toBe(200)
+      await route.abort('internetdisconnected')
+    },{times:1})
+    const submit=page.getByRole('button',{name:submitLabel,exact:true})
+    await submit.click()
+    await expect(page.getByRole('alert')).toContainText('提交结果未知')
+    const receipt=page.getByRole('region',{name:'操作回执'})
+    await expect(receipt.getByRole('listitem')).toContainText(runNumber)
+    await receipt.getByRole('button',{name:'查询'+label+'回执',exact:true}).click()
+    await expect(receipt).toContainText(label+'已入账 · '+runNumber)
+    await expect(submit).toHaveCount(0)
+  }
   async function post(page:Page,path:string,data:object,status=200) {
     const csrf=await (await page.request.get('/api/v1/session/csrf')).json()
     const response=await page.request.post(base+path,{headers:{[csrf.headerName]:csrf.token,'Idempotency-Key':crypto.randomUUID()},data})
@@ -180,7 +195,14 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     await post(warehouse,baseRun+'/reservations',{lines:[{lotId:rawLots[index],locationId:location.id,quantity}]})
     const [reservation]=(await readRun()).reservations
     if(!reservation)throw new Error('Missing material reservation')
-    await post(warehouse,baseRun+'/reservations/'+reservation.id+'/issue',{quantity})
+    const issuePath=baseRun+'/reservations/'+reservation.id+'/issue'
+    const runUrl='/factories/'+factoryId+'/production?work='+work.id+'&run='+run.id
+    if(index===0) {
+      await warehouse.goto(runUrl)
+      await warehouse.getByRole('button',{name:'领料',exact:true}).click()
+      await recoverRunCommand(warehouse,issuePath,'领料','提交领料',(await readRun()).number)
+      await expect(warehouse.getByLabel('线边领料').getByRole('cell',{name:'60 / 0 / 0',exact:true})).toBeVisible()
+    } else await post(warehouse,issuePath,{quantity})
     const selected=await readRun()
     const [first,last]=selected.steps
     const [issue]=selected.issues
@@ -204,7 +226,13 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
       }
       await post(operator,endpoint+'/start',{version:step.version+1})
       if(firstStep)await post(operator,baseRun+'/issues/'+issue!.id+'/consume',{version:issue!.version,quantity})
-      await post(operator,endpoint+'/report',{version:step.version+2,good:quantity,bad:'0'})
+      if (firstStep && index===0) {
+        await operator.goto(runUrl)
+        await operator.getByRole('button',{name:'分次报工',exact:true}).click()
+        await operator.getByLabel('本次好品').fill(quantity)
+        await recoverRunCommand(operator,endpoint+'/report','报工','提交分次报工',selected.number)
+        await expect(operator.getByRole('region',{name:'执行工序'})).toContainText('60 / 0')
+      } else await post(operator,endpoint+'/report',{version:step.version+2,good:quantity,bad:'0'})
       await post(operator,endpoint+'/complete',{version:step.version+3})
     }
     await operate(first,cutter.id,new Date(Date.now()-1500),true)
@@ -259,6 +287,7 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
       const { committed,recoveryKey }=outcome
       if(!committed || !recoveryKey) throw new Error('Expected the shipment to have reached the database')
       await expect(receipt).toContainText('发货已入账')
+      await expect(receipt).toContainText(order.number)
       await expect(receipt).toContainText(committed.id)
       await expect(warehouse.getByRole('button',{name:'确认发货',exact:true})).toHaveCount(0)
       if(index===0) {
@@ -422,4 +451,15 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
   await planner.getByRole('button',{name:'下一页',exact:true}).click()
   await expect(riskRows).toHaveCount(1)
   await expect(riskRows).toContainText('排产或停机风险')
+
+  const maintainer=await worker('web3-maintenance','MAINTENANCE')
+  await post(maintainer,'/maintenance',{deviceId:cutter.id,kind:'REPAIR',description:'检查切割设备'})
+  const otherTask=await post(maintainer,'/maintenance',{deviceId:bender.id,kind:'REPAIR',description:'检查折弯设备'})
+  await maintainer.goto('/factories/'+factoryId+'/maintenance')
+  await maintainer.getByRole('button',{name:/检查切割设备/}).click()
+  await expect(maintainer.getByRole('button',{name:'领取维护',exact:true})).toBeVisible()
+  await maintainer.route('**/maintenance/'+otherTask.id,route=>route.fulfill({status:503}),{times:1})
+  await maintainer.getByRole('button',{name:/检查折弯设备/}).click()
+  await expect(maintainer.getByRole('alert')).toBeVisible()
+  await expect(maintainer.getByRole('button',{name:'领取维护',exact:true})).toHaveCount(0)
 })

@@ -39,6 +39,16 @@ async function fillReceipt(page: Page, lot: string, amount: string) {
   await page.getByLabel('到货数量').fill(amount)
 }
 
+async function submitWithLostResponse(page: Page) {
+  await page.route('**/purchase-orders/*/receipts', async route => {
+    const response = await route.fetch()
+    expect(response.status()).toBe(200)
+    await route.abort('internetdisconnected')
+  }, { times: 1 })
+  await page.getByRole('button', { name: '确认收货', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('提交结果未知')
+}
+
 test('采购 110 件、来料复检、供应商附件权限和 100/110 报表', async ({ browser }) => {
   const password = process.env.MANULATTICE_E2E_ADMIN_PASSWORD
   if (!password) throw new Error('Use the isolated source fixture.')
@@ -48,10 +58,10 @@ test('采购 110 件、来料复检、供应商附件权限和 100/110 报表', 
   async function create(page: Page, path: string, data: object, status = 200) {
     const csrf = await (await page.request.get('/api/v1/session/csrf')).json()
     const response = await page.request.post('/api/v1/factories/' + factory + path, {
-      headers: { [csrf.headerName]: csrf.token }, data,
+      headers: { [csrf.headerName]: csrf.token, 'Idempotency-Key': crypto.randomUUID() }, data,
     })
     expect(response.status()).toBe(status)
-    return await response.json() as { id: string }
+    return await response.json() as { id: string; version: number }
   }
   async function worker(name: string, role: string) {
     await create(admin, '/members', { username: name, password: fixturePassword, subjectType: 'INTERNAL', roles: [role] }, 201)
@@ -95,30 +105,90 @@ test('采购 110 件、来料复检、供应商附件权限和 100/110 报表', 
   await moduleLink(buyer, '采购订单').click()
   await buyer.getByRole('button', { name: /^查看PO-/ }).click()
   await buyer.getByRole('button', { name: '发送采购订单' }).click()
-  await expect(buyer.getByRole('heading', { name: /^PO-.*已发出$/ })).toBeVisible()
+  const sentOrder = buyer.getByRole('heading', { name: /^PO-.*已发出$/ })
+  await expect(sentOrder).toBeVisible()
+  const firstOrderNumber = (await sentOrder.innerText()).split(' · ')[0]!
 
   await moduleLink(warehouse, '采购订单').click()
-  await warehouse.getByRole('button', { name: /^查看PO-/ }).click()
+  await warehouse.getByRole('button', { name: '查看' + firstOrderNumber, exact: true }).click()
   await fillReceipt(warehouse, 'STAGE2-LOT-A', '60')
-  await warehouse.route('**/purchase-orders/*/receipts', async route => {
-    const response = await route.fetch()
-    expect(response.status()).toBe(200)
-    await route.abort('internetdisconnected')
-  }, { times: 1 })
-  await warehouse.getByRole('button', { name: '确认收货', exact: true }).click()
-  await expect(warehouse.getByRole('alert')).toContainText('提交结果未知')
-  await warehouse.getByRole('button', { name: '查询收货回执', exact: true }).click()
-  await expect(warehouse.getByRole('region', { name: '操作回执' })).toContainText('收货已入账')
+  await submitWithLostResponse(warehouse)
+  const receiptPanel = warehouse.getByRole('region', { name: '操作回执' })
+  await expect(receiptPanel.getByRole('listitem')).toContainText(firstOrderNumber)
+
+  const otherUnit = await create(buyer, '/master/materials', { code: 'STAGE2-BOX', name: '配件箱', unit: '箱' })
+  const application = await create(buyer, '/purchase-applications', {
+    supplierId: supplier.id, currency: 'CNY', reason: '并行到货样板', lines: [
+      { materialId: material.id, quantity: '25', unitPrice: '9.50' },
+      { materialId: otherUnit.id, quantity: '3', unitPrice: '1.00' },
+    ],
+  })
+  const path = '/purchase-applications/' + application.id
+  const submitted = await create(buyer, path + '/submit', { version: application.version })
+  const approved = await create(purchaserApproval, path + '/approve', { version: submitted.version })
+  const secondOrder = await create(buyer, path + '/order', { version: approved.version })
+  await create(buyer, '/purchase-orders/' + secondOrder.id + '/send', { version: secondOrder.version })
+  const secondPath = '/api/v1/factories/' + factory + '/purchase-orders/' + secondOrder.id
+  const { number: secondOrderNumber } = await (await warehouse.request.get(secondPath)).json() as { number: string }
   const orderDetail = warehouse.getByRole('region', { name: '采购详情' })
+  await warehouse.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(orderDetail.getByRole('cell', { name: '60 / 50', exact: true })).toBeVisible()
+  const openSecond = warehouse.getByRole('button', { name: '查看' + secondOrderNumber, exact: true })
+  await warehouse.route('**' + secondPath, route => route.fulfill({ status: 503, json: { message: '合成读取失败' } }), {
+    times: 1,
+  })
+  await openSecond.click()
+  await expect(warehouse.getByRole('alert')).toBeVisible()
+  await expect(orderDetail).toHaveCount(0)
+  await expect(warehouse.getByRole('button', { name: '登记到货', exact: true })).toHaveCount(0)
+
+  await openSecond.click()
+  await expect(orderDetail.getByRole('heading')).toContainText(secondOrderNumber)
+  await fillReceipt(warehouse, 'STAGE2-UNSAVED', '7')
+  await warehouse.getByRole('button', { name: '查询收货回执', exact: true }).click()
+  await expect(receiptPanel).toContainText('收货已入账 · ' + firstOrderNumber)
+  await expect(orderDetail.getByRole('heading')).toContainText(secondOrderNumber)
+  await expect(warehouse.getByLabel('到货数量')).toHaveValue('7')
+  await expect(warehouse.getByLabel('供应商批号')).toHaveValue('STAGE2-UNSAVED')
+  await expect(orderDetail.getByLabel('历史收货')).toHaveCount(0)
+
+  await warehouse.goto('/factories/' + factory)
+  const pendingLink = (number: string) => warehouse.getByRole('list', { name: '待办与异常' })
+    .getByRole('link', { name: new RegExp(number + ' ·') })
+  await expect(pendingLink(firstOrderNumber)).toContainText('待收 50 件')
+  await warehouse.getByRole('link', { name: '查看全部待办', exact: true }).click()
+  await warehouse.getByLabel('待办类别').selectOption('receiving')
+  const secondTask = pendingLink(secondOrderNumber)
+  await expect(secondTask).toContainText('甲方供应商')
+  await expect(secondTask).toContainText('25 件')
+  await expect(secondTask).toContainText('3 箱')
+  const queuePath = '/api/v1/factories/' + factory + '/work-queue/receiving'
+  expect((await buyer.request.get(queuePath)).status()).toBe(403)
+  const smallPage = await (await warehouse.request.get(queuePath + '?size=1&offset=1')).json()
+  expect(smallPage).toMatchObject({ total: 2, hasMore: false, items: [{ number: secondOrderNumber }] })
+  await secondTask.click()
+  await expect(orderDetail.getByRole('heading')).toContainText(secondOrderNumber)
+  await warehouse.getByRole('button', { name: '查看' + firstOrderNumber, exact: true }).click()
   await expect(orderDetail.getByRole('cell', { name: '60 / 50', exact: true })).toBeVisible()
   await expect(orderDetail.getByRole('button', { name: '确认收货', exact: true })).toHaveCount(0)
   await moduleLink(entry, '来料检验').click()
   await moduleLink(qualityApproval, '来料检验').click()
   await inspect(entry, qualityApproval, 'STAGE2-LOT-A', '60', '0')
   await fillReceipt(warehouse, 'STAGE2-LOT-B', '50')
-  await warehouse.getByRole('button', { name: '确认收货', exact: true }).click()
+  await submitWithLostResponse(warehouse)
+  await warehouse.evaluate(() => {
+    const key = Object.keys(localStorage).find(name => name.startsWith('manulattice.receipt.'))!
+    const { documentNumber, ...legacy } = JSON.parse(localStorage.getItem(key)!)
+    localStorage.setItem(key, JSON.stringify(legacy))
+  })
+  await warehouse.reload()
+  await expect(orderDetail.getByRole('heading')).toContainText(firstOrderNumber)
+  await warehouse.getByRole('button', { name: '查询收货回执', exact: true }).click()
+  await expect(receiptPanel).toContainText('收货已入账 · ' + firstOrderNumber)
   await expect(orderDetail.getByRole('cell', { name: '110 / 0', exact: true })).toBeVisible()
   await expect(orderDetail.getByLabel('历史收货').getByRole('listitem')).toHaveCount(2)
+  const remaining = await (await warehouse.request.get(queuePath)).json()
+  expect(remaining.items.map((item: { number: string }) => item.number)).toEqual([secondOrderNumber])
   await inspect(entry, qualityApproval, 'STAGE2-LOT-B', '40', '10')
 
   await moduleLink(warehouse, '库存').click()
@@ -129,6 +199,16 @@ test('采购 110 件、来料复检、供应商附件权限和 100/110 报表', 
   await expect(released).toHaveCount(2)
   const quantities = await released.locator('td:nth-child(7)').allTextContents()
   expect(quantities.reduce((sum, count) => sum + Number(count), 0)).toBe(100)
+  const inventoryPath = '/api/v1/factories/' + factory + '/inventory'
+  const bins = await (await warehouse.request.get(inventoryPath + '/balances?state=RELEASED')).json() as
+    { lotId: string; lotNumber: string }[]
+  await released.filter({ hasText: bins[0]!.lotNumber }).getByRole('button', { name: '查看流水' }).click()
+  await expect(warehouse.getByLabel('库存流水')).toBeVisible()
+  await warehouse.route(url => url.pathname === inventoryPath + '/lots/' + bins[1]!.lotId,
+    route => route.fulfill({ status: 503 }), { times: 1 })
+  await released.filter({ hasText: bins[1]!.lotNumber }).getByRole('button', { name: '查看流水' }).click()
+  await expect(warehouse.getByRole('alert')).toBeVisible()
+  await expect(warehouse.getByLabel('库存流水')).toHaveCount(0)
   const analyst = await worker('stage4-analyst', 'ANALYST')
   const otherSupplier = await create(buyer, '/master/suppliers', { code: 'STAGE4-OTHER', name: '乙方供应商' })
   async function supplierAccount(name: string, supplierId: string) {
@@ -160,6 +240,16 @@ test('采购 110 件、来料复检、供应商附件权限和 100/110 报表', 
   await entry.getByLabel('发给供应商的问题').fill('请说明表面缺陷的原因和纠正措施')
   await entry.getByRole('button', { name: '保存整改草稿' }).click()
   await expect(entry.getByRole('heading', { name: '钢坯质量整改' })).toBeVisible()
+  const secondCorrection = await create(entry, '/supplier-corrections', { lotId: held.id, title: '独立补证事项', problem: '另行核查' })
+  await moduleLink(entry, '库存').click()
+  await moduleLink(entry, '供应商整改').click()
+  await entry.getByRole('button', { name: /钢坯质量整改/ }).click()
+  await expect(entry.getByRole('heading', { name: '钢坯质量整改' })).toBeVisible()
+  await entry.route('**/supplier-corrections/' + secondCorrection.id, route => route.fulfill({ status: 503 }), { times: 1 })
+  await entry.getByRole('button', { name: /独立补证事项/ }).click()
+  await expect(entry.getByRole('alert')).toBeVisible()
+  await expect(entry.getByRole('button', { name: '上传附件' })).toHaveCount(0)
+  await entry.getByRole('button', { name: /钢坯质量整改/ }).click()
   const upload = entry.getByLabel('整改附件', { exact: false })
   await entry.getByLabel('给供应商查看').uncheck()
   await upload.setInputFiles({ name: '内部记录.txt', mimeType: 'text/plain', buffer: Buffer.from('内部复核证据') })

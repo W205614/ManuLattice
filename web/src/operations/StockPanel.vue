@@ -61,6 +61,7 @@ function switchTab(value: 'stock' | 'counts') {
 }
 
 async function inspect(id: string, next = 0) {
+  if (lot.value?.id !== id) lot.value = undefined
   const detail = await read(get => get<Lot>('/inventory/lots/' + id + '?size=20&offset=' + 20 * next))
   if (detail) {
     lot.value = detail
