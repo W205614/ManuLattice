@@ -5,7 +5,7 @@ ManuLattice 面向多工厂离散制造。采购、仓库、车间和质量岗�
 工作台还涵盖采购审批、供应商整改、返工、设备维护和运营报表。车间可查看待过程检验的工序，质检岗可从待办打开过程检验或成品终检单，仓库可查看已有放行成品的待发订单。
 
 - **体验已发布版本**使用 [v0.2.2 预构建镜像](#运行-v022)。
-- **开发与验证**从 [`main` 构建源码](#源码启动)。工作台和窄屏工序截图来自独立的合成数据环境。
+- **从源码启动**可[构建同一发布版本](#源码启动)，日常开发可改用 `main`。工作台和窄屏工序截图来自独立的合成数据环境。
 
 ## 运行截图
 
@@ -47,14 +47,20 @@ ManuLattice 面向多工厂离散制造。采购、仓库、车间和质量岗�
 
 ## 运行 v0.2.2
 
-准备 Git、运行 Linux 容器的 Docker Engine 和 Docker Compose v2。公开镜像支持 Linux amd64，已从无登录环境拉取验收。默认入口为本机 [8085 端口](http://127.0.0.1:8085)。
+### 前置条件
+
+准备 Git、Docker Engine 和 `docker compose`。已验收的运行平台为 Linux amd64 容器，包括 Windows x64 上使用 Linux 容器的 Docker Desktop 与 Ubuntu x64 CI。ARM64 原生构建和运行、其他宿主系统及 Windows 容器尚未验收。
+
+### 配置
+
+发行标签固定源码和部署文件。克隆后继续按本页指导配置 v0.2.2；标签里的 README 保留了打标签时的 v0.2.1 安装说明。
 
 ```sh
 git clone --branch v0.2.2 https://github.com/W205614/ManuLattice.git
 cd ManuLattice
 ```
 
-复制 `.env.example` 为 `.env`，按宿主机路径设置 `MANULATTICE_SECRET_DIR`，并加入这三个镜像引用。
+复制 `.env.example` 为 `.env`。默认 `MANULATTICE_SECRET_DIR=../manulattice-secrets`，可按需改为 Docker 可读的宿主目录。`MANULATTICE_PORT` 默认 `8085`，被占用时可改用空闲端口。加入以下镜像引用。
 
 ```dotenv
 MANULATTICE_API_IMAGE=ghcr.io/w205614/manulattice-api@sha256:90e730b8d150450341456b2f6880bd1db7a1c55de8b4a4a93126be8f2dc3ac7b
@@ -64,29 +70,69 @@ MANULATTICE_AGENT_IMAGE=ghcr.io/w205614/manulattice-agent@sha256:824607123932317
 
 在仓库外创建一个仅安装者可访问的 `manulattice-secrets` 目录。将 PostgreSQL 运维、迁移、应用的三个独立口令分别保存为 `db-ops`、`db-migrate`、`db-app`，将初始管理员口令保存为 `bootstrap-password`。每个文件使用 UTF-8，无 BOM 和末尾换行。管理员口令至少 12 个字符且 UTF-8 编码后最多 72 字节。Linux 宿主可将父目录设为 `0700`，让容器 UID 对按服务挂载的只读文件有读取权限。Windows 下使用受限用户目录，确认 Docker Desktop 能读取挂载文件。
 
+### 启动
+
+命令中的 `-p manulattice-demo` 为这次安装指定独立的 Compose 项目和数据库卷。已有实例升级时使用该实例原来的项目名，参见[升级与回退](#升级与回退)。
+
 ```sh
-docker compose -f compose.yaml -f compose.images.yaml up -d --wait
-docker compose -f compose.yaml -f compose.images.yaml run --rm --no-deps bootstrap bootstrap east East-Factory Asia/Shanghai east-admin
+docker compose -p manulattice-demo -f compose.yaml -f compose.images.yaml up -d --wait
 ```
 
-使用 `east-admin` 和引导文件中的口令登录。进入「成员管理」创建岗位账号。引导可安全重跑，已有工厂和管理员保持原有口令及权限。安装另一个工厂时，指定新厂代码、时区和初始管理员。
+### 访问
+
+浏览器打开 [http://127.0.0.1:8085](http://127.0.0.1:8085)。改过 `MANULATTICE_PORT` 时使用实际端口。页面启动时只有登录入口，按下一步初始化首个工厂。
+
+### 首次使用
+
+```sh
+docker compose -p manulattice-demo -f compose.yaml -f compose.images.yaml run --rm --no-deps bootstrap bootstrap east East-Factory Asia/Shanghai east-admin
+```
+
+使用 `east-admin` 和引导文件中的口令登录。进入「成员管理」创建岗位账号，然后可参考[合成订单样板](#合成订单样板)体验采购与交付。引导可安全重跑，已有工厂和管理员保持原有口令及权限。安装另一个工厂时，指定新厂代码、时区和初始管理员。
+
+### 常见问题
+
+- 启动失败时，使用与启动相同的 `-p` 和 `-f` 参数执行 `ps -a` 和 `logs db db-init migrate api web`。首启依次运行数据库健康检查、角色初始化、Flyway、API readiness 和 Web。需要停止时使用 `stop`，保留 PostgreSQL 命名卷。
+- 端口被占用时改用空闲的 `MANULATTICE_PORT`。
+- 已有数据库卷沿用创建时的数据库角色口令。恢复旧实例时同时恢复对应的私有配置与口令文件。
+
+如果 Docker 返回 `all predefined address pools have been fully subnetted`，用 `docker network ls` 和 `docker network inspect <网络名>` 核对 Docker 子网，同时核对宿主和 VPN 路由。把下例的两个网段换成各自空闲的网段，保存为 `compose.local-ipam.yaml`。将 `-f compose.local-ipam.yaml` 追加到该实例的每条 Compose 命令的 `-f` 参数之后，包括启动和引导。镜像和源码实例同时使用时，各自使用不同的子网。启用调查助手的部署还需为 `investigation` 分配独立子网。
+
+```yaml
+networks:
+  data:
+    ipam:
+      config:
+        - subnet: 10.240.80.0/28
+  frontend:
+    ipam:
+      config:
+        - subnet: 10.240.80.16/28
+```
+
+### 升级与回退
 
 从 v0.1.0 升级时，保留原 Compose 项目名和数据库卷。先停写并做 PostgreSQL 自定义格式备份，在独立卷验证恢复，再启动新版运行 Flyway V5。需要回退到 V4 时，将升级前的备份恢复到独立卷，再使用 v0.1.0 镜像检查业务。
 
 从 v0.2.0 或 v0.2.1 升级时，数据库继续使用 Flyway V5。停写备份后，在原 Compose 项目中更新镜像摘要并重启。
 
-镜像摘要绑定源码标签。发布页提供 SBOM、许可证、镜像内容标识和校验文件。[v0.2.2 Release](https://github.com/W205614/ManuLattice/releases/tag/v0.2.2)
+镜像摘要绑定源码标签。发布页提供 SBOM、许可证、镜像内容标识和校验文件。[v0.2.2 Release](https://github.com/W205614/ManuLattice/releases/tag/v0.2.2) · [发布工作流验收](https://github.com/W205614/ManuLattice/actions/runs/47289883354)
 
 ## 源码启动
 
-使用主分支源码构建 API 和 Web 镜像。
+沿用上面的前置条件，Docker 还需支持 Compose `build.additional_contexts`。以下命令从固定版本构建 API 和 Web 镜像。开发时可把 `v0.2.2` 换成 `main`。
 
 ```sh
-git clone --branch main https://github.com/W205614/ManuLattice.git ManuLattice-source
+git clone --branch v0.2.2 https://github.com/W205614/ManuLattice.git ManuLattice-source
 cd ManuLattice-source
 ```
 
-在源码目录下创建 `.local`，将 `.env.example` 复制为 `.local/source.env`。按[镜像安装步骤](#运行-v022)准备独立的凭据目录，设置 `MANULATTICE_SECRET_DIR` 和 `MANULATTICE_PORT`，例如 `8086`。项目名 `manulattice-source-dev` 用于区分独立的服务和数据库卷。
+在源码目录下创建 `.local`，将 `.env.example` 复制为 `.local/source.env`。按[配置](#配置)准备独立的凭据目录，设置 `MANULATTICE_SECRET_DIR` 和 `MANULATTICE_PORT`，例如 `8086`。项目名与 API、Web 镜像标签使用 `manulattice-source-dev`，与已发布镜像及数据库卷分开。
+
+```dotenv
+MANULATTICE_API_IMAGE=manulattice-api:manulattice-source-dev
+MANULATTICE_WEB_IMAGE=manulattice-web:manulattice-source-dev
+```
 
 ```sh
 docker compose --env-file .local/source.env -p manulattice-source-dev -f compose.yaml -f compose.source.yaml build api web
@@ -94,9 +140,7 @@ docker compose --env-file .local/source.env -p manulattice-source-dev -f compose
 docker compose --env-file .local/source.env -p manulattice-source-dev -f compose.yaml -f compose.source.yaml run --rm --no-deps bootstrap bootstrap east East-Factory Asia/Shanghai east-admin
 ```
 
-首启依次运行数据库健康检查、角色初始化、Flyway、API readiness 和 Web。宿主端口仅绑定 Web 的 loopback 地址。启动失败时可在同一 Compose 配置上使用 `ps -a` 和 `logs db db-init migrate api web`。停止服务时使用 `stop`，继续保留 PostgreSQL 命名卷。
-
-Docker 报默认地址池已耗尽时，可经本机网络核对后，通过 Compose 覆盖文件为 `data`、`frontend` 及已启用的 Agent 网络指定未占用的子网。
+打开 [http://127.0.0.1:8086](http://127.0.0.1:8086)，使用 `east-admin` 和引导口令登录。排查和停止命令沿用[常见问题](#常见问题)的步骤，使用本节的项目名和配置文件。
 
 ## 只读调查助手
 
@@ -110,7 +154,7 @@ Docker 报默认地址池已耗尽时，可经本机网络核对后，通过 Com
 | `MANULATTICE_MODEL_NAME` | 模型标识 |
 
 ```sh
-docker compose -f compose.yaml -f compose.images.yaml -f compose.agent.yaml up -d --wait
+docker compose -p manulattice-demo -f compose.yaml -f compose.images.yaml -f compose.agent.yaml up -d --wait
 ```
 
 从源码构建 Agent 时，在源码入口的 Compose 配置后增加 `-f compose.agent.yaml -f compose.agent.source.yaml`，然后执行 `up -d --build --wait`。
@@ -150,6 +194,6 @@ node ops/verify-source.mjs
 
 Windows 下可用 `mvnw.cmd` 和 `npm.cmd` 执行相同检查。Maven 集成测试使用 Testcontainers 启动临时 PostgreSQL。验证脚本使用独立 Compose 项目、空卷、随机本机端口和临时凭据，运行后停止该项目并保留验证卷。脚本的输出会记录项目名。
 
-`node ops/verify-source.mjs --agent-stub` 在隔离环境运行受控模型替身和两条调查流程。取得模型授权并配置上述模型变量后，`node ops/verify-source.mjs --agent-model` 使用同一套合成业务样板各执行一次真实模型请求。
+`node ops/verify-source.mjs --agent-stub` 在隔离环境运行受控模型替身和两条调查流程。取得模型授权并配置上述模型变量后，`node ops/verify-source.mjs --agent-model` 使用同一套合成业务样板各执行一次真实模型请求。v0.2.2 的正式镜像已使用 `gpt-5.4-mini` 完成质量异常与交期风险调查。订单、物流发货和追溯使用合成数据，现场 ERP、物流承运商及设备接入未验收。
 
 参与方式见[开发贡献指南](CONTRIBUTING.md)，安全问题请按[报告流程](SECURITY.md)提交。项目使用 [MIT 许可证](LICENSE)，第三方组件的许可见[第三方说明](THIRD_PARTY.md)。
