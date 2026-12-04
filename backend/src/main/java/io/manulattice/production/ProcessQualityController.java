@@ -24,6 +24,16 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/v1/factories/{factory}/production/quality")
 public class ProcessQualityController {
+    private static final String INSPECTIONS = """
+            SELECT q.id,q.state,q.version,q.quantity::text,q.passed,q.evidence,q.submitted_by AS "submittedBy",
+                e.id AS "executionId",e.number AS "executionNumber",s.position,o.name AS operation,p.criteria,p.revision AS "specRevision"
+            FROM process_inspection q JOIN execution_step s ON (q.factory_id,q.step_id)=(s.factory_id,s.id)
+            JOIN operation_definition o ON (s.factory_id,s.operation_id)=(o.factory_id,o.id)
+            JOIN process_spec p ON (s.factory_id,s.process_spec_id)=(p.factory_id,p.id)
+            JOIN execution_batch e ON (s.factory_id,s.execution_id)=(e.factory_id,e.id)
+            WHERE q.factory_id=? AND (? OR q.state<>'DRAFT')
+            """;
+
     private final JdbcTemplate jdbc;
     private final BusinessData data;
     private final BusinessCommands commands;
@@ -41,16 +51,15 @@ public class ProcessQualityController {
     public Object list(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,
                        @RequestParam(defaultValue="0") @Min(0) int offset) {
         var scope=access.require(factory,UUID.fromString(actor),false,QUALITY_INSPECTOR,QUALITY_APPROVER);
-        return jdbc.queryForList("""
-                SELECT q.id,q.state,q.version,q.quantity::text,q.passed,q.evidence,e.id AS "executionId",e.number AS "executionNumber",
-                    s.position,o.name AS operation,p.criteria,p.revision AS "specRevision"
-                FROM process_inspection q JOIN execution_step s ON (q.factory_id,q.step_id)=(s.factory_id,s.id)
-                JOIN operation_definition o ON (s.factory_id,s.operation_id)=(o.factory_id,o.id)
-                JOIN process_spec p ON (s.factory_id,s.process_spec_id)=(p.factory_id,p.id)
-                JOIN execution_batch e ON (s.factory_id,s.execution_id)=(e.factory_id,e.id)
-                WHERE q.factory_id=? AND (? OR q.state<>'DRAFT') ORDER BY (q.state='APPROVED'),e.number DESC,s.position
-                LIMIT 100 OFFSET ?
-                """,factory,scope.roles().contains(QUALITY_INSPECTOR),offset);
+        return jdbc.queryForList(INSPECTIONS + "ORDER BY (q.state='APPROVED'),e.number DESC,s.position LIMIT 100 OFFSET ?",
+                factory,scope.roles().contains(QUALITY_INSPECTOR),offset);
+    }
+
+    @GetMapping("/{id}")
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Object detail(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,@PathVariable UUID id) {
+        var scope=access.require(factory,UUID.fromString(actor),false,QUALITY_INSPECTOR,QUALITY_APPROVER);
+        return data.require(INSPECTIONS + "AND q.id=?",factory,scope.roles().contains(QUALITY_INSPECTOR),id);
     }
 
     @PostMapping("/{id}/submit")

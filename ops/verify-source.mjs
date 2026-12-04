@@ -68,6 +68,10 @@ if (agentMode) {
   }
 }
 
+if (process.env.MANULATTICE_VERIFY_COMPOSE_OVERRIDE) {
+  composeArgs.push('-f', process.env.MANULATTICE_VERIFY_COMPOSE_OVERRIDE)
+}
+
 function docker(args, { capture = false, environment = env, expectedFailure = false } = {}) {
   const result = spawnSync('docker', args, {
     cwd: root, env: environment, encoding: 'utf8', stdio: capture ? 'pipe' : 'inherit',

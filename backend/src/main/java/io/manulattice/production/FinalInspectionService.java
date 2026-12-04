@@ -20,6 +20,17 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 class FinalInspectionService {
+    private static final String INSPECTIONS = """
+            SELECT i.id,i.number,i.state,i.version,i.lot_id AS "lotId",l.number AS "lotNumber",i.quantity::text,i.passed,
+                i.evidence,i.submitted_by AS "submittedBy",i.decision_reason AS "decisionReason",
+                i.scrap_requested_by AS "scrapRequestedBy",i.scrap_reason AS "scrapReason",s.criteria,s.revision AS "specRevision",
+                e.number AS "executionNumber",l.execution_id AS "executionId"
+            FROM final_inspection i JOIN stock_lot l ON (i.factory_id,i.lot_id)=(l.factory_id,l.id)
+            JOIN final_spec s ON (i.factory_id,i.spec_id)=(s.factory_id,s.id)
+            JOIN execution_batch e ON (l.factory_id,l.execution_id)=(e.factory_id,e.id)
+            WHERE i.factory_id=? AND (? OR i.state<>'DRAFT')
+            """;
+
     private final JdbcTemplate jdbc;
     private final FactoryAuthorization access;
     private final BusinessData data;
@@ -35,17 +46,16 @@ class FinalInspectionService {
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public List<Map<String,Object>> list(UUID factory,UUID actor,boolean pendingOnly,int offset,int size) {
         var scope=access.require(factory,actor,false,QUALITY_INSPECTOR,QUALITY_APPROVER);
-        return jdbc.queryForList("""
-                SELECT i.id,i.number,i.state,i.version,i.lot_id AS "lotId",l.number AS "lotNumber",i.quantity::text,i.passed,
-                    i.evidence,i.submitted_by AS "submittedBy",i.decision_reason AS "decisionReason",
-                    i.scrap_requested_by AS "scrapRequestedBy",i.scrap_reason AS "scrapReason",s.criteria,s.revision AS "specRevision",
-                    e.number AS "executionNumber",l.execution_id AS "executionId"
-                FROM final_inspection i JOIN stock_lot l ON (i.factory_id,i.lot_id)=(l.factory_id,l.id)
-                JOIN final_spec s ON (i.factory_id,i.spec_id)=(s.factory_id,s.id)
-                JOIN execution_batch e ON (l.factory_id,l.execution_id)=(e.factory_id,e.id)
-                WHERE i.factory_id=? AND (? OR i.state<>'DRAFT') AND (NOT ? OR i.state IN ('PENDING','SCRAP_PENDING'))
+        return jdbc.queryForList(INSPECTIONS + """
+                AND (NOT ? OR i.state IN ('PENDING','SCRAP_PENDING'))
                 ORDER BY i.number DESC,i.id LIMIT ? OFFSET ?
                 """,factory,scope.roles().contains(QUALITY_INSPECTOR),pendingOnly,size,offset);
+    }
+
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Map<String,Object> get(UUID factory,UUID actor,UUID id) {
+        var scope=access.require(factory,actor,false,QUALITY_INSPECTOR,QUALITY_APPROVER);
+        return data.require(INSPECTIONS + "AND i.id=?",factory,scope.roles().contains(QUALITY_INSPECTOR),id);
     }
 
     @Transactional

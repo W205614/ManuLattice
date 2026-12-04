@@ -2,7 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { Action } from '../types'
-import { states, useOperations } from '../operations/useOperations'
+import { processInspectionBlocks, states, useOperations } from '../operations/useOperations'
 import type { Document } from '../operations/useOperations'
 import type { ConfirmedRecovery } from '../operations/commandRecovery'
 import CatalogSelect from '../operations/CatalogSelect.vue'
@@ -17,7 +17,8 @@ const route=useRoute()
 interface Work extends Document {target:string;allocated:string;materialCode:string;bomRevision:number;routeRevision:number}
 interface Step extends Document {
   position:number;operationName:string;input:string;good:string;bad:string;actualDevice?:string;bookingId?:string;
-  bookingDeviceId?:string;bookingDevice?:string;bookingStart?:string;bookingEnd?:string
+  bookingDeviceId?:string;bookingDevice?:string;bookingStart?:string;bookingEnd?:string;
+  qualityBlock:keyof typeof processInspectionBlocks|null
 }
 interface Reservation {id:string;lotNumber:string;locationCode:string;quantity:string;issued:string;remaining:string}
 interface Issue {id:string;lotNumber:string;issued:string;consumed:string;returned:string;remaining:string;version:number}
@@ -37,6 +38,11 @@ const page=ref(0)
 const batchPage=ref(0)
 const commandForm=ref<HTMLFormElement>()
 const nextStep=computed(()=>run.value?.steps.find(step=>step.state!=='DONE'))
+const qualityBlock=computed(()=>{
+  if(run.value?.state!=='RUNNING') return
+  const next=nextStep.value
+  return run.value.steps.find(step=>step.qualityBlock && (!next || step.position===next.position-1))
+})
 const localTime=new Intl.DateTimeFormat('zh-CN',{timeZone:props.timeZone,dateStyle:'short',timeStyle:'short',hourCycle:'h23'})
 type Mode='new'|'reserve'|'issue'|'return'|'consume'|'book'|'report'|'complete'|'finish'
 const command=ref<{mode:Mode;id:string;version:number}>()
@@ -177,6 +183,9 @@ watch(command, value => { if(value) commandForm.value?.focus() }, {flush:'post'}
     </section>
     <section v-if="run" class="member-form stack" aria-label="执行批详情">
       <h3>{{ run.number }} · {{ states[run.state] }} · {{ run.target }} 件</h3>
+      <p v-if="qualityBlock?.qualityBlock" class="notice" role="status">
+        {{ processInspectionBlocks[qualityBlock.qualityBlock] }} · {{ qualityBlock.operationName }}
+      </p>
       <section class="operations" aria-label="执行工序">
         <h4>执行工序</h4>
         <ol class="step-list">
@@ -192,11 +201,11 @@ watch(command, value => { if(value) commandForm.value?.focus() }, {flush:'post'}
               <div v-if="step.actualDevice"><dt>实际设备</dt><dd>{{ step.actualDevice }}</dd></div>
               <div><dt>好品 / 废品</dt><dd>{{ step.good }} / {{ step.bad }}</dd></div>
             </dl>
-            <div v-if="(step.state==='PLANNED' && run.state!=='CANCELLED' && (planner || (operator && step.id===nextStep?.id && step.bookingId))) || (operator && step.state==='RUNNING')" class="actions">
+            <div v-if="(step.state==='PLANNED' && run.state!=='CANCELLED' && (planner || (operator && !qualityBlock && step.id===nextStep?.id && step.bookingId))) || (operator && step.state==='RUNNING')" class="actions">
               <template v-if="step.state==='PLANNED'">
                 <button v-if="planner" :disabled="pending" @click="openBooking(step)">{{ step.bookingId?'重排工序':'预约设备' }}</button>
                 <button v-if="planner && step.bookingId" :disabled="pending" @click="direct('/production-steps/'+step.id+'/cancel-booking',step.version)">撤销预约</button>
-                <button v-if="operator && step.id===nextStep?.id && step.bookingId" class="primary" :disabled="pending"
+                <button v-if="operator && !qualityBlock && step.id===nextStep?.id && step.bookingId" class="primary" :disabled="pending"
                   @click="direct('/production-steps/'+step.id+'/start',step.version)">工序开工</button>
               </template>
               <template v-else>
@@ -221,7 +230,7 @@ watch(command, value => { if(value) commandForm.value?.focus() }, {flush:'post'}
         <button v-if="warehouse && run.reservations.some(row=>row.remaining!=='0')" :disabled="pending"
           @click="direct('/executions/'+run.id+'/release-reservations')">释放未领预留</button>
         <button v-if="planner && run.state==='PLANNED'" :disabled="pending" @click="direct('/executions/'+run.id+'/cancel',run.version)">撤销执行批</button>
-        <button v-if="operator && run.state==='RUNNING' && run.steps.every(step=>step.state==='DONE')" class="primary" :disabled="pending"
+        <button v-if="operator && !qualityBlock && run.state==='RUNNING' && run.steps.every(step=>step.state==='DONE')" class="primary" :disabled="pending"
           @click="open('finish',run.id,run.version)">完工入待检</button>
         <RouterLink v-if="operator && run.state==='RUNNING'" :to="{name:'factory',params:{factoryId,section:'quality'},query:{run:run.id}}">申请异常结算</RouterLink>
       </div>

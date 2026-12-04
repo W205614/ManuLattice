@@ -415,6 +415,14 @@ class ProductionIntegrationTest {
         command(operator,"/executions/"+rejected+"/issues/"+id(rejectedIssue)+"/consume",Map.of("version",1,"quantity","1"));
         reportComplete(rejected,0,"1");
         approveProcess(rejected,false);
+        var rejectedTask=find(details(operator,"/work-queue/production").get("items"),"id",rejected);
+        assertThat(rejectedTask.get("status").asString()).isEqualTo("PROCESS_INSPECTION_FAILED");
+        assertThat(step(rejected,0).get("qualityBlock").asString()).isEqualTo("PROCESS_INSPECTION_FAILED");
+        var rejectedNext=step(rejected,1);
+        var rejectedCutFinish=OffsetDateTime.parse(step(rejected,0).get("finishedAt").asString());
+        book(rejectedNext,bender,rejectedCutFinish.plus(1,ChronoUnit.MILLIS),2);
+        assertFailure(operator.submit(factory+"/production-steps/"+id(rejectedNext)+"/start",
+                Map.of("version",step(rejected,1).get("version").asLong()),UUID.randomUUID()),409,"PROCESS_INSPECTION_REQUIRED");
         String scrap=command(inspector,"/production/quality/exceptions",Map.of("executionId",rejected,"reason","过程检验整批不通过"));
         command(qualityApproval,"/production/quality/exceptions/"+scrap+"/approve",Map.of("version",1));
         assertThat(run(rejected).get("releasedQuota").asString()).isEqualTo("1");
@@ -509,14 +517,20 @@ class ProductionIntegrationTest {
         runProduct(b,cutting,bending,location,"40");
         String finishedB=run(b).get("finishedLotId").asString();
         approveFinished(b,false);
+        assertThat(details(warehouse,"/work-queue/shipping").get("items").findValuesAsString("id")).doesNotContain(order);
         assertFailure(warehouse.submit(factory+"/sales-lines/"+line+"/shipments",shipment(3,finishedB,location,"40"),UUID.randomUUID()),
                 409,"LOT_NOT_RELEASED");
         assertThat(find(details(planner,"/work-orders?size=100"),"id",work).get("allocated").asString()).isEqualTo("100");
         var reports=find(details(inspector,"/final-inspections?size=100"),"executionId",b);
         String finalPath="/final-inspections/"+id(reports);
         command(inspector,finalPath+"/request-scrap",Map.of("version",3,"reason","整批判定不可恢复"));
+        String queue="/work-queue/finalInspection";
+        var scrapTask=find(details(qualityApproval,queue).get("items"),"id",id(reports));
+        assertThat(scrapTask.get("state").asString()).isEqualTo("SCRAP_PENDING");
+        assertThat(details(inspector,queue).get("items").findValuesAsString("id")).doesNotContain(id(reports));
         assertThat(find(details(planner,"/work-orders?size=100"),"id",work).get("allocated").asString()).isEqualTo("100");
         command(qualityApproval,finalPath+"/approve-scrap",Map.of("version",4));
+        assertThat(details(qualityApproval,queue).get("items").findValuesAsString("id")).doesNotContain(id(reports));
         var updatedWork=find(details(planner,"/work-orders?size=100"),"id",work);
         assertThat(updatedWork.get("allocated").asString()).isEqualTo("60");
         var trace=details(warehouse,"/trace/lot/"+finishedB+"?forward=false").get("nodes");

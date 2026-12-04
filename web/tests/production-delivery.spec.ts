@@ -50,14 +50,14 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     expect(response.status(),path+' '+await response.text()).toBe(200)
     return await response.json() as T
   }
-  async function worker(name:string,role:string) {
-    await post(admin,'/members',{username:name,password:memberPassword,subjectType:'INTERNAL',roles:[role]},201)
+  async function worker(name:string,...roles:string[]) {
+    await post(admin,'/members',{username:name,password:memberPassword,subjectType:'INTERNAL',roles},201)
     return login(name,memberPassword)
   }
   const buyer=await worker('web3-buyer','PURCHASER')
   const purchasingApproval=await worker('web3-purchase-review','PURCHASE_APPROVER')
   const warehouse=await worker('web3-warehouse','WAREHOUSE')
-  const inspector=await worker('web3-inspector','QUALITY_INSPECTOR')
+  const inspector=await worker('web3-inspector','QUALITY_INSPECTOR','QUALITY_APPROVER')
   const quality=await worker('web3-quality-review','QUALITY_APPROVER')
   const sales=await worker('web3-sales','SALES')
   const planner=await worker('web3-planner','PLANNER')
@@ -84,6 +84,11 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     }
   }
   function link(page:Page,name:string){return page.getByRole('navigation',{name:'工厂应用'}).getByRole('link',{name,exact:true})}
+  async function showQueue(page:Page,category:string) {
+    await page.goto('/factories/'+factoryId)
+    await page.getByRole('link',{name:'查看全部待办',exact:true}).click()
+    await page.getByLabel('待办类别').selectOption(category)
+  }
   const raw=await post(buyer,'/master/materials',{code:'WEB3-STEEL',name:'钢坯',unit:'件'})
   const product=await post(buyer,'/master/materials',{code:'WEB3-BRACKET',name:'支架',unit:'件'})
   const depot=await post(buyer,'/master/warehouses',{code:'WEB3-W',name:'样板仓'})
@@ -107,7 +112,10 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     return row
   }
   await versioned('boms',{materialId:product.id,components:[{materialId:raw.id,units:'1'}]})
-  const route=await versioned('routes',{materialId:product.id,steps:[cut,bend].map(item=>({operationId:item.id,setupMinutes:0,unitMinutes:1}))})
+  const processSpec=await versioned('processSpecs',{materialId:product.id,criteria:'工序试片检验标准'})
+  const route=await versioned('routes',{materialId:product.id,steps:[cut,bend].map(item=>({
+    operationId:item.id,setupMinutes:0,unitMinutes:1,processSpecId:processSpec.id,
+  }))})
   await versioned('finalSpecs',{materialId:product.id,criteria:'终检尺寸合格'})
 
   await link(sales,'客户订单').click()
@@ -207,6 +215,51 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     const [first,last]=selected.steps
     const [issue]=selected.issues
     if(!first||!last||!issue)throw new Error('Missing process or material')
+    async function inspectProcess(operation:string,blockedAction:string,blockedPath:string,blockedBody:object) {
+      const processRows=await get<(Row&{executionId:string;operation:string})[]>(inspector,'/production/quality')
+      const record=processRows.find(row=>row.executionId===run.id&&row.operation===operation)
+      if(!record)throw new Error('Missing process inspection for '+operation)
+      const path='/production/quality/'+record.id
+      const evidence='按工序标准检查合格'
+      if(index!==0) {
+        await post(inspector,path+'/submit',{version:record.version,passed:true,evidence})
+        await post(quality,path+'/approve',{version:record.version+1})
+        return
+      }
+
+      await showQueue(operator,'production')
+      const runTask=operator.getByRole('list',{name:'待办与异常'}).getByRole('link',{name:new RegExp(selected.number)})
+      await expect(runTask).toContainText('待过程检验')
+      await expect(runTask).toContainText(operation)
+      await runTask.click()
+      await expect(operator.getByLabel('执行批详情')).toContainText('待过程检验 · '+operation)
+      await expect(operator.getByRole('button',{name:blockedAction,exact:true})).toHaveCount(0)
+      expect((await operator.request.get(base+path)).status()).toBe(403)
+      expect((await quality.request.get(base+path)).status()).toBe(404)
+
+      const task=(page:Page)=>page.getByRole('list',{name:'待办与异常'})
+        .getByRole('link',{name:new RegExp(selected.number+'.*'+operation)})
+      const inspection=(page:Page)=>page.getByRole('table',{name:'过程检验详情'})
+      await showQueue(inspector,'processInspection')
+      await expect(task(inspector)).toContainText('待录入过程检验')
+      await task(inspector).click()
+      await expect(inspector).toHaveURL(new RegExp('inspection='+record.id+'$'))
+      await expect(inspection(inspector)).toContainText(operation)
+      await inspection(inspector).getByRole('button',{name:'录入',exact:true}).click()
+      await inspector.getByLabel('检验依据',{exact:true}).fill(evidence)
+      await inspector.getByRole('button',{name:'提交过程检验',exact:true}).click()
+      await expect(inspection(inspector)).toContainText('待审批')
+      expect(await post(operator,blockedPath,blockedBody,409)).toMatchObject({code:'PROCESS_INSPECTION_REQUIRED'})
+
+      await showQueue(quality,'processInspection')
+      await expect(task(quality)).toContainText('待审批过程检验')
+      await task(quality).click()
+      await expect(inspection(quality)).toContainText(evidence)
+      await inspection(quality).getByRole('button',{name:'批准判定',exact:true}).click()
+      await expect(inspection(quality)).toContainText('已批准 · 合格')
+      await showQueue(quality,'processInspection')
+      await expect(quality.getByText('共 0 条',{exact:true})).toBeVisible()
+    }
     async function operate(step:Row,deviceId:string,start:Date,firstStep=false) {
       const endpoint='/production-steps/'+step.id
       if(firstStep&&index===0) {
@@ -224,7 +277,13 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
         const end=new Date(start.getTime()+Number(quantity)*60_000)
         await post(planner,endpoint+'/book',{version:step.version,deviceId,start:start.toISOString(),end:end.toISOString()})
       }
-      await post(operator,endpoint+'/start',{version:step.version+1})
+      const startBody={version:step.version+1}
+      if(!firstStep) await inspectProcess('切割','工序开工',endpoint+'/start',startBody)
+      if(!firstStep&&index===0) {
+        await operator.getByRole('button',{name:'刷新',exact:true}).click()
+        await operator.getByRole('button',{name:'工序开工',exact:true}).click()
+        await expect(operator.getByRole('button',{name:'分次报工',exact:true})).toBeVisible()
+      } else await post(operator,endpoint+'/start',startBody)
       if(firstStep)await post(operator,baseRun+'/issues/'+issue!.id+'/consume',{version:issue!.version,quantity})
       if (firstStep && index===0) {
         await operator.goto(runUrl)
@@ -240,6 +299,12 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     if(!complete)throw new Error('Missing actual finish')
     await operate(last,bender.id,new Date(Date.parse(complete)+1))
     const ready=await readRun()
+    await inspectProcess('折弯','完工入待检',baseRun+'/finish',{version:ready.version,locationId:location.id})
+    if(index===0) {
+      await showQueue(operator,'production')
+      const task=operator.getByRole('list',{name:'待办与异常'}).getByRole('link',{name:new RegExp(ready.number)})
+      await expect(task).toContainText('待完工入库')
+    }
     await operator.setViewportSize({width:390,height:844})
     await operator.goto('/factories/'+factoryId+'/production?work='+work.id)
     await operator.getByRole('button',{name:new RegExp('^查看'+ready.number)}).click()
@@ -252,13 +317,54 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     await expect(operator.getByRole('heading',{name:new RegExp('^'+ready.number+' .*已完工')})).toBeVisible()
     const finished=(await readRun()).finishedLotId
     if(!finished)throw new Error('Missing finished lot')
-    const final=(await get<(Row&{executionId:string})[]>(inspector,'/final-inspections')).find(item=>item.executionId===run.id)
+    const finals=await get<(Row&{executionId:string})[]>(inspector,'/final-inspections')
+    const final=finals.find(item=>item.executionId===run.id)
     if(!final)throw new Error('Missing final inspection')
-    await post(inspector,'/final-inspections/'+final.id+'/submit',{version:1,passed:true,evidence:'终检合格'})
-    await post(quality,'/final-inspections/'+final.id+'/approve',{version:2})
+    const finalPath='/final-inspections/'+final.id
+    const finalTask=(page:Page)=>page.getByRole('list',{name:'待办与异常'}).getByRole('link',{name:new RegExp(final.number)})
+    const shippingQueue='/work-queue/shipping'
+    expect((await get<{items:Row[]}>(warehouse,shippingQueue)).items).not.toContainEqual(expect.objectContaining({id:order.id}))
+    await inspector.goto('/factories/'+factoryId)
+    await expect(finalTask(inspector)).toContainText('待录入终检')
+    if(index===0) {
+      expect((await quality.request.get(base+finalPath)).status()).toBe(404)
+      expect((await warehouse.request.get(base+finalPath)).status()).toBe(403)
+      expect((await warehouse.request.get(base+'/work-queue/finalInspection')).status()).toBe(403)
+      expect((await quality.request.get(base+shippingQueue)).status()).toBe(403)
+    }
+    await finalTask(inspector).click()
+    const inspection=inspector.getByRole('region',{name:'终检详情'})
+    await expect(inspection).toContainText(final.number)
+    const previous=finals.find(item=>item.id!==final.id)
+    if(previous) {
+      await inspector.route('**/final-inspections/'+previous.id,route=>route.fulfill({status:503}),{times:1})
+      await inspector.getByRole('button',{name:'查看'+previous.number,exact:true}).click()
+      await expect(inspector.getByRole('alert')).toBeVisible()
+      await expect(inspection).toHaveCount(0)
+      await inspector.getByRole('button',{name:'查看'+final.number,exact:true}).click()
+    }
+    await inspection.getByLabel('终检结果与证据').fill('终检合格')
+    await inspection.getByRole('button',{name:'提交终检审批',exact:true}).click()
+    await expect(inspection).toContainText('待审批')
+    await expect(inspection.getByRole('button',{name:'批准终检',exact:true})).toHaveCount(0)
+    await showQueue(inspector,'finalInspection')
+    await expect(inspector.getByText('共 0 条',{exact:true})).toBeVisible()
+
+    await showQueue(quality,'finalInspection')
+    await expect(finalTask(quality)).toContainText('待审批终检')
+    await finalTask(quality).click()
+    const approval=quality.getByRole('region',{name:'终检详情'})
+    await expect(approval).toContainText(final.number)
+    await approval.getByRole('button',{name:'批准终检',exact:true}).click()
+    await expect(approval).toContainText('已批准')
+    await showQueue(quality,'finalInspection')
+    await expect(quality.getByText('共 0 条',{exact:true})).toBeVisible()
     const shipmentPath='/sales-lines/'+line.id+'/shipments'
     {
-      await warehouse.goto('/factories/'+factoryId+'/sales?order='+order.id)
+      await showQueue(warehouse,'shipping')
+      const task=warehouse.getByRole('list',{name:'待办与异常'}).getByRole('link',{name:new RegExp(order.number)})
+      await expect(task).toContainText('有放行成品可发货')
+      await task.click()
       await warehouse.getByRole('button',{name:'登记发货',exact:true}).click()
       await warehouse.getByRole('combobox',{name:'放行成品批',exact:true}).selectOption(finished+'|'+location.id)
       await warehouse.getByLabel('发货数量',{exact:true}).fill(quantity)
@@ -300,6 +406,7 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
       const persisted=await get<{shipments:{id:string;quantity:string}[]}>(sales,'/sales-orders/'+order.id)
       expect(persisted.shipments).toHaveLength(index+1)
       expect(persisted.shipments).toContainEqual(expect.objectContaining({id:committed.id,quantity}))
+      expect((await get<{items:Row[]}>(warehouse,shippingQueue)).items).not.toContainEqual(expect.objectContaining({id:order.id}))
       shipments.push(committed.id)
     }
     if(index===0) {

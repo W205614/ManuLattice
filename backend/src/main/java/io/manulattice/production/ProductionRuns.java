@@ -79,11 +79,16 @@ class ProductionRuns {
                 SELECT e.id,e.version,e.position,e.state,o.code AS "operationCode",o.name AS "operationName",
                     e.input::text,e.good::text,e.bad::text,e.started_at AS "startedAt",e.finished_at AS "finishedAt",
                     a.code AS "actualDevice",b.id AS "bookingId",b.device_id AS "bookingDeviceId",p.code AS "bookingDevice",
-                    b.starts_at AS "bookingStart",b.ends_at AS "bookingEnd"
+                    b.starts_at AS "bookingStart",b.ends_at AS "bookingEnd",
+                    CASE WHEN e.state='DONE' AND e.process_spec_id IS NOT NULL AND e.good>0
+                              AND (q.state='APPROVED' AND q.passed) IS NOT TRUE
+                         THEN CASE WHEN q.state='APPROVED' AND q.passed=false THEN 'PROCESS_INSPECTION_FAILED'
+                                   ELSE 'WAIT_PROCESS_INSPECTION' END END AS "qualityBlock"
                 FROM execution_step e JOIN operation_definition o ON (e.factory_id,e.operation_id)=(o.factory_id,o.id)
                 LEFT JOIN device a ON (e.factory_id,e.actual_device_id)=(a.factory_id,a.id)
                 LEFT JOIN device_booking b ON (e.factory_id,e.id)=(b.factory_id,b.step_id) AND b.active
                 LEFT JOIN device p ON (b.factory_id,b.device_id)=(p.factory_id,p.id)
+                LEFT JOIN process_inspection q ON (q.factory_id,q.step_id)=(e.factory_id,e.id)
                 WHERE e.factory_id=? AND e.execution_id=? ORDER BY e.position
                 """,factory,id));
         row.put("reservations",jdbc.queryForList("""

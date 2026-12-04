@@ -99,6 +99,11 @@ class ExecutionController {
         return inspections.list(factory,UUID.fromString(actor),pendingOnly,offset,size);
     }
 
+    @GetMapping("/final-inspections/{id}")
+    Object finalDetail(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,@PathVariable UUID id) {
+        return inspections.get(factory,UUID.fromString(actor),id);
+    }
+
     @PostMapping("/final-inspections/{id}/submit")
     Object finalSubmit(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,@PathVariable UUID id,
                        @RequestHeader("Idempotency-Key") UUID key,@Valid @RequestBody FinalInspectionService.Inspection input,HttpServletRequest request) {

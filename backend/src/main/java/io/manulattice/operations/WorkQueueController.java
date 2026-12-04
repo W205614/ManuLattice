@@ -35,7 +35,8 @@ class WorkQueueController {
         var scope=scope(factory,actor);
         return new Queue(preview(scope,Category.production),preview(scope,Category.deliveries),
                 preview(scope,Category.incoming),preview(scope,Category.downtime),preview(scope,Category.recalls),
-                preview(scope,Category.receiving));
+                preview(scope,Category.receiving),preview(scope,Category.finalInspection),preview(scope,Category.shipping),
+                preview(scope,Category.processInspection));
     }
 
     @GetMapping("/api/v1/factories/{factory}/work-queue/{category}")
@@ -63,8 +64,8 @@ class WorkQueueController {
         return switch(category) {
             case production -> roles.contains(PLANNER) || roles.contains(OPERATOR);
             case deliveries -> roles.contains(PLANNER) || roles.contains(SALES) || roles.contains(WAREHOUSE);
-            case receiving -> roles.contains(WAREHOUSE);
-            case incoming -> roles.contains(QUALITY_INSPECTOR) || roles.contains(QUALITY_APPROVER);
+            case receiving, shipping -> roles.contains(WAREHOUSE);
+            case incoming, finalInspection, processInspection -> roles.contains(QUALITY_INSPECTOR) || roles.contains(QUALITY_APPROVER);
             case downtime -> roles.contains(PLANNER);
             case recalls -> roles.stream().anyMatch(role->role==QUALITY_INSPECTOR || role==QUALITY_APPROVER || role==WAREHOUSE || role==OPERATOR || role==SALES);
         };
@@ -77,7 +78,10 @@ class WorkQueueController {
             case production -> production(factory,roles.contains(PLANNER),offset,size);
             case deliveries -> deliveries(factory,offset,size);
             case receiving -> receiving(factory,offset,size);
+            case shipping -> shipping(factory,offset,size);
             case incoming -> incoming(factory,scope.actor(),roles.contains(QUALITY_INSPECTOR),roles.contains(QUALITY_APPROVER),offset,size);
+            case finalInspection -> finalInspection(factory,scope.actor(),roles.contains(QUALITY_INSPECTOR),roles.contains(QUALITY_APPROVER),offset,size);
+            case processInspection -> processInspection(factory,scope.actor(),roles.contains(QUALITY_INSPECTOR),roles.contains(QUALITY_APPROVER),offset,size);
             case downtime -> downtime(factory,offset,size);
             case recalls -> recalls(factory,scope.actor(),roles.contains(QUALITY_INSPECTOR) || roles.contains(QUALITY_APPROVER),roles.contains(QUALITY_APPROVER),offset,size);
         };
@@ -93,27 +97,41 @@ class WorkQueueController {
                     SELECT (transaction_timestamp() AT TIME ZONE time_zone)::date AS today,time_zone
                     FROM factory WHERE id=?
                 ), work AS (
-                    SELECT e.id,e.number,e.work_order_id AS "workId",o.name AS operation,b.starts_at AS "startsAt",
+                    SELECT e.id,e.number,e.work_order_id AS "workId",o.name AS operation,
+                        CASE WHEN gate.operation_id IS NULL THEN b.starts_at END AS "startsAt",
                         CASE WHEN step.state='RUNNING' THEN 'REPORT'
+                             WHEN gate.rejected THEN 'PROCESS_INSPECTION_FAILED'
+                             WHEN gate.operation_id IS NOT NULL THEN 'WAIT_PROCESS_INSPECTION'
                              WHEN step.id IS NULL THEN 'FINISH'
                              WHEN b.id IS NULL THEN 'SCHEDULE'
                              WHEN b.ends_at<=transaction_timestamp() THEN 'MISSED'
                              ELSE 'BOOKED' END AS status
                     FROM execution_batch e CROSS JOIN clock
                     LEFT JOIN LATERAL (
-                        SELECT id,state,operation_id FROM execution_step s
+                        SELECT id,state,operation_id,position FROM execution_step s
                         WHERE (s.factory_id,s.execution_id)=(e.factory_id,e.id) AND s.state<>'DONE'
                         ORDER BY s.position LIMIT 1
                     ) step ON true
-                    LEFT JOIN operation_definition o ON (o.factory_id,o.id)=(e.factory_id,step.operation_id)
+                    LEFT JOIN LATERAL (
+                        SELECT previous.operation_id, q.state='APPROVED' AND q.passed=false AS rejected
+                        FROM execution_step previous
+                        LEFT JOIN process_inspection q ON (q.factory_id,q.step_id)=(previous.factory_id,previous.id)
+                        WHERE (previous.factory_id,previous.execution_id)=(e.factory_id,e.id)
+                            AND previous.state='DONE' AND previous.process_spec_id IS NOT NULL AND previous.good>0
+                            AND (step.id IS NULL OR previous.position=step.position-1)
+                            AND (q.state='APPROVED' AND q.passed) IS NOT TRUE
+                        ORDER BY previous.position LIMIT 1
+                    ) gate ON true
+                    LEFT JOIN operation_definition o ON o.factory_id=e.factory_id AND o.id=coalesce(gate.operation_id,step.operation_id)
                     LEFT JOIN device_booking b ON (b.factory_id,b.step_id)=(e.factory_id,step.id) AND b.active
                     WHERE e.factory_id=? AND e.state IN ('PLANNED','RUNNING')
                         AND (step.id IS NOT NULL OR e.state='RUNNING')
-                        AND (? OR step.id IS NULL OR step.state='RUNNING'
+                        AND (? OR gate.operation_id IS NOT NULL OR step.id IS NULL OR step.state='RUNNING'
                             OR ((b.starts_at AT TIME ZONE clock.time_zone)::date<=clock.today AND b.ends_at>transaction_timestamp()))
                 ) SELECT *,count(*) OVER() AS total FROM work
-                  ORDER BY CASE status WHEN 'MISSED' THEN 0 WHEN 'REPORT' THEN 1 WHEN 'FINISH' THEN 2
-                              WHEN 'SCHEDULE' THEN 3 ELSE 4 END,"startsAt",number,id LIMIT ? OFFSET ?
+                  ORDER BY CASE status WHEN 'PROCESS_INSPECTION_FAILED' THEN 0 WHEN 'MISSED' THEN 1 WHEN 'REPORT' THEN 2
+                              WHEN 'FINISH' THEN 3 WHEN 'WAIT_PROCESS_INSPECTION' THEN 4 WHEN 'SCHEDULE' THEN 5 ELSE 6 END,
+                           "startsAt",number,id LIMIT ? OFFSET ?
                 """, factory, factory, planner,size,offset);
     }
 
@@ -150,6 +168,31 @@ class WorkQueueController {
                 WHERE i.factory_id=? AND ((? AND i.state='DRAFT') OR (? AND i.state='PENDING' AND i.submitted_by<>?))
                 ORDER BY (i.state='PENDING') DESC,i.number,i.id LIMIT ? OFFSET ?
                 """, factory, inspect, approve, actor,size,offset);
+    }
+
+    private List<Map<String, Object>> processInspection(UUID factory, UUID actor, boolean inspect, boolean approve,int offset,int size) {
+        return jdbc.queryForList("""
+                SELECT q.id,q.state,e.number AS "executionNumber",o.name AS operation,count(*) OVER() AS total
+                FROM process_inspection q JOIN execution_step s ON (q.factory_id,q.step_id)=(s.factory_id,s.id)
+                JOIN execution_batch e ON (s.factory_id,s.execution_id)=(e.factory_id,e.id)
+                JOIN operation_definition o ON (s.factory_id,s.operation_id)=(o.factory_id,o.id)
+                WHERE q.factory_id=? AND e.state='RUNNING'
+                    AND ((? AND q.state='DRAFT') OR (? AND q.state='PENDING' AND q.submitted_by<>?))
+                ORDER BY (q.state='DRAFT'),e.number,s.position,q.id LIMIT ? OFFSET ?
+                """,factory,inspect,approve,actor,size,offset);
+    }
+
+    private List<Map<String, Object>> finalInspection(UUID factory, UUID actor, boolean inspect, boolean approve,int offset,int size) {
+        return jdbc.queryForList("""
+                SELECT i.id,i.number,i.state,l.number AS "lotNumber",e.number AS "executionNumber",count(*) OVER() AS total
+                FROM final_inspection i JOIN stock_lot l ON (i.factory_id,i.lot_id)=(l.factory_id,l.id)
+                JOIN execution_batch e ON (e.factory_id,e.id)=(l.factory_id,l.execution_id)
+                WHERE i.factory_id=? AND (
+                    (? AND i.state='DRAFT')
+                    OR (? AND ((i.state='PENDING' AND i.submitted_by<>?) OR (i.state='SCRAP_PENDING' AND i.scrap_requested_by<>?)))
+                )
+                ORDER BY (i.state='DRAFT'),i.number,i.id LIMIT ? OFFSET ?
+                """,factory,inspect,approve,actor,actor,size,offset);
     }
 
     private List<Map<String, Object>> downtime(UUID factory,int offset,int size) {
@@ -192,9 +235,28 @@ class WorkQueueController {
                 """,factory,size,offset);
     }
 
-    enum Category { production, deliveries, incoming, downtime, recalls, receiving }
+    private List<Map<String,Object>> shipping(UUID factory,int offset,int size) {
+        return jdbc.queryForList("""
+                SELECT s.id,s.number,c.name AS customer,s.due_date AS "dueDate",count(*) OVER() AS total
+                FROM sales_order s JOIN customer c ON (s.factory_id,s.customer_id)=(c.factory_id,c.id)
+                WHERE s.factory_id=? AND EXISTS (
+                    SELECT 1 FROM sales_line l
+                    JOIN work_order w ON (l.factory_id,l.id)=(w.factory_id,w.sales_line_id)
+                    JOIN execution_batch e ON (w.factory_id,w.id)=(e.factory_id,e.work_order_id)
+                    JOIN stock_lot lot ON (e.factory_id,e.id)=(lot.factory_id,lot.execution_id)
+                    JOIN stock_balance b ON (lot.factory_id,lot.id)=(b.factory_id,b.lot_id)
+                    WHERE (l.factory_id,l.order_id)=(s.factory_id,s.id)
+                        AND l.bom_id IS NOT NULL AND l.shipped<l.quantity AND l.close_reason IS NULL
+                        AND lot.state='RELEASED' AND b.on_hand>b.reserved
+                )
+                ORDER BY s.due_date,s.number,s.id LIMIT ? OFFSET ?
+                """,factory,size,offset);
+    }
+
+    enum Category { production, deliveries, incoming, downtime, recalls, receiving, finalInspection, shipping, processInspection }
     record Page(long total,boolean hasMore,List<Map<String,Object>> items) {}
     record Queue(List<Map<String, Object>> production, List<Map<String, Object>> deliveries,
                  List<Map<String, Object>> incoming, List<Map<String, Object>> downtime,List<Map<String,Object>> recalls,
-                 List<Map<String,Object>> receiving) {}
+                 List<Map<String,Object>> receiving, List<Map<String,Object>> finalInspection, List<Map<String,Object>> shipping,
+                 List<Map<String,Object>> processInspection) {}
 }

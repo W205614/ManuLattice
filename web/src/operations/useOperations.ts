@@ -105,5 +105,10 @@ export const states: Record<string, string> = {
   AWAITING_SUPPLIER: '待供应商提交', AWAITING_REVIEW: '待质量复核', OPEN: '待领取', IN_PROGRESS: '进行中', COMPLETE: '已完成',
 }
 
+export const processInspectionBlocks = {
+  WAIT_PROCESS_INSPECTION: '待过程检验',
+  PROCESS_INSPECTION_FAILED: '过程检验不合格',
+}
+
 export interface CatalogEntry { id: string; code: string; name: string; unit?: string; warehouseId?: string }
 export interface Document { id: string; number: string; state: string; version: number }
