@@ -2,9 +2,9 @@
 
 ManuLattice 面向多工厂离散制造。采购、仓库、车间和质量岗位可以围绕同一订单办理收货、检验、领料、报工、放行和发货，并沿批次查出原料实耗、加工设备及交付去向。一个账号可在不同工厂持有不同角色，服务端按当前工厂授权和供应商主体检查访问。
 
-工作台还涵盖采购审批、供应商整改、返工、设备维护和运营报表。
+工作台还涵盖采购审批、供应商整改、返工、设备维护和运营报表。车间可查看待过程检验的工序，质检岗可从待办打开过程检验或成品终检单，仓库可查看已有放行成品的待发订单。
 
-- **体验已发布版本**使用 [v0.2.1 预构建镜像](#运行-v021)。
+- **体验已发布版本**使用 [v0.2.2 预构建镜像](#运行-v022)。
 - **开发与验证**从 [`main` 构建源码](#源码启动)。工作台和窄屏工序截图来自独立的合成数据环境。
 
 ## 运行截图
@@ -45,21 +45,21 @@ ManuLattice 面向多工厂离散制造。采购、仓库、车间和质量岗�
 
 </details>
 
-## 运行 v0.2.1
+## 运行 v0.2.2
 
 准备 Git、运行 Linux 容器的 Docker Engine 和 Docker Compose v2。公开镜像支持 Linux amd64，已从无登录环境拉取验收。默认入口为本机 [8085 端口](http://127.0.0.1:8085)。
 
 ```sh
-git clone --branch v0.2.1 https://github.com/W205614/ManuLattice.git
+git clone --branch v0.2.2 https://github.com/W205614/ManuLattice.git
 cd ManuLattice
 ```
 
 复制 `.env.example` 为 `.env`，按宿主机路径设置 `MANULATTICE_SECRET_DIR`，并加入这三个镜像引用。
 
 ```dotenv
-MANULATTICE_API_IMAGE=ghcr.io/w205614/manulattice-api@sha256:5a0f1b4f3a03777cdd86a9ff34a957e8e8da964eda97cb5bdcce4366dfebb6f7
-MANULATTICE_WEB_IMAGE=ghcr.io/w205614/manulattice-web@sha256:a2b24ceedae381a43ea86e4f92f6a0b5aebb7a5eda4640ccd993bbf272b319d1
-MANULATTICE_AGENT_IMAGE=ghcr.io/w205614/manulattice-agent@sha256:ea594fde2eeeeca1760acfd06616818e1878fae68d9a2fc040f3de57243cd2c5
+MANULATTICE_API_IMAGE=ghcr.io/w205614/manulattice-api@sha256:90e730b8d150450341456b2f6880bd1db7a1c55de8b4a4a93126be8f2dc3ac7b
+MANULATTICE_WEB_IMAGE=ghcr.io/w205614/manulattice-web@sha256:8b5cfcfc78b197c01e5dfbe348adfcbf34b9a04066002d3716e8d30708b67682
+MANULATTICE_AGENT_IMAGE=ghcr.io/w205614/manulattice-agent@sha256:8246071239323171c24478bbf9c9aa5f4faf691b8c271941b1adc8c9c8a12dfb
 ```
 
 在仓库外创建一个仅安装者可访问的 `manulattice-secrets` 目录。将 PostgreSQL 运维、迁移、应用的三个独立口令分别保存为 `db-ops`、`db-migrate`、`db-app`，将初始管理员口令保存为 `bootstrap-password`。每个文件使用 UTF-8，无 BOM 和末尾换行。管理员口令至少 12 个字符且 UTF-8 编码后最多 72 字节。Linux 宿主可将父目录设为 `0700`，让容器 UID 对按服务挂载的只读文件有读取权限。Windows 下使用受限用户目录，确认 Docker Desktop 能读取挂载文件。
@@ -73,9 +73,9 @@ docker compose -f compose.yaml -f compose.images.yaml run --rm --no-deps bootstr
 
 从 v0.1.0 升级时，保留原 Compose 项目名和数据库卷。先停写并做 PostgreSQL 自定义格式备份，在独立卷验证恢复，再启动新版运行 Flyway V5。需要回退到 V4 时，将升级前的备份恢复到独立卷，再使用 v0.1.0 镜像检查业务。
 
-从 v0.2.0 升级时，数据库继续使用 Flyway V5。停写备份后，在原 Compose 项目中更新镜像摘要并重启。
+从 v0.2.0 或 v0.2.1 升级时，数据库继续使用 Flyway V5。停写备份后，在原 Compose 项目中更新镜像摘要并重启。
 
-镜像摘要绑定源码标签。发布页提供 SBOM、许可证、镜像内容标识和校验文件。[v0.2.1 Release](https://github.com/W205614/ManuLattice/releases/tag/v0.2.1)
+镜像摘要绑定源码标签。发布页提供 SBOM、许可证、镜像内容标识和校验文件。[v0.2.2 Release](https://github.com/W205614/ManuLattice/releases/tag/v0.2.2)
 
 ## 源码启动
 
@@ -86,7 +86,7 @@ git clone --branch main https://github.com/W205614/ManuLattice.git ManuLattice-s
 cd ManuLattice-source
 ```
 
-在源码目录下创建 `.local`，将 `.env.example` 复制为 `.local/source.env`。按[镜像安装步骤](#运行-v021)准备独立的凭据目录，设置 `MANULATTICE_SECRET_DIR` 和 `MANULATTICE_PORT`，例如 `8086`。项目名 `manulattice-source-dev` 用于区分独立的服务和数据库卷。
+在源码目录下创建 `.local`，将 `.env.example` 复制为 `.local/source.env`。按[镜像安装步骤](#运行-v022)准备独立的凭据目录，设置 `MANULATTICE_SECRET_DIR` 和 `MANULATTICE_PORT`，例如 `8086`。项目名 `manulattice-source-dev` 用于区分独立的服务和数据库卷。
 
 ```sh
 docker compose --env-file .local/source.env -p manulattice-source-dev -f compose.yaml -f compose.source.yaml build api web
