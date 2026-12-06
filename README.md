@@ -96,7 +96,7 @@ docker compose -p manulattice-demo -f compose.yaml -f compose.images.yaml run --
 - 端口被占用时改用空闲的 `MANULATTICE_PORT`。
 - 已有数据库卷沿用创建时的数据库角色口令。恢复旧实例时同时恢复对应的私有配置与口令文件。
 
-如果 Docker 返回 `all predefined address pools have been fully subnetted`，用 `docker network ls` 和 `docker network inspect <网络名>` 核对 Docker 子网，同时核对宿主和 VPN 路由。把下例的两个网段换成各自空闲的网段，保存为 `compose.local-ipam.yaml`。将 `-f compose.local-ipam.yaml` 追加到该实例的每条 Compose 命令的 `-f` 参数之后，包括启动和引导。镜像和源码实例同时使用时，各自使用不同的子网。启用调查助手的部署还需为 `investigation` 分配独立子网。
+如果 Docker 返回 `all predefined address pools have been fully subnetted`，用 `docker network ls` 和 `docker network inspect <网络名>` 核对 Docker 子网，同时核对宿主和 VPN 路由。把下例的两个网段换成各自空闲的网段，保存为 `compose.local-ipam.yaml`。将 `-f compose.local-ipam.yaml` 追加到该实例的每条 Compose 命令的 `-f` 参数之后，包括启动和引导。镜像和源码实例同时使用时，各自使用不同的子网。启用调查助手且需要手动分配子网时，还要为 `investigation` 和 `agent_egress` 分别指定空闲子网。
 
 ```yaml
 networks:
@@ -114,7 +114,7 @@ networks:
 
 从 v0.1.0 升级时，保留原 Compose 项目名和数据库卷。先停写并做 PostgreSQL 自定义格式备份，在独立卷验证恢复，再启动新版运行 Flyway V5。需要回退到 V4 时，将升级前的备份恢复到独立卷，再使用 v0.1.0 镜像检查业务。
 
-从 v0.2.0 或 v0.2.1 升级时，数据库继续使用 Flyway V5。停写备份后，在原 Compose 项目中更新镜像摘要并重启。
+从 v0.2.0、v0.2.1 或 v0.2.2 升级至 v0.2.3，数据库继续使用 Flyway V5。停写并备份数据库，在独立卷验证恢复后，在原 Compose 项目中更新镜像摘要并重启。启动后，用原账号登录并核对原工厂及业务数据。
 
 镜像摘要绑定源码标签。发布页提供 SBOM、许可证、镜像内容标识和校验文件。[v0.2.3 Release](https://github.com/W205614/ManuLattice/releases/tag/v0.2.3)
 
@@ -159,7 +159,7 @@ docker compose -p manulattice-demo -f compose.yaml -f compose.images.yaml -f com
 
 从源码构建 Agent 时，在源码入口的 Compose 配置后增加 `-f compose.agent.yaml -f compose.agent.source.yaml`，然后执行 `up -d --build --wait`。
 
-质量岗可从隔离批次发起质量调查，计划岗可在订单行上解释交期风险。助手从现有授权业务记录取证，界面保留事实和来源版本。关闭助手或遇到超时时，原工作台仍可查阅和办理业务。Python 服务使用内部网络，模型只接收该次调查允许的字段。
+质量岗可从隔离批次发起质量调查，计划岗可在订单行上解释交期风险。助手从现有授权业务记录取证，界面保留事实和来源版本。关闭助手或遇到超时时，原工作台仍可查阅和办理业务。Java 通过内部网络调用 Python，Python 通过独立的出网网络访问模型。模型只接收该次调查允许的字段。
 
 ## 架构与使用范围
 
@@ -194,6 +194,6 @@ node ops/verify-source.mjs
 
 Windows 下可用 `mvnw.cmd` 和 `npm.cmd` 执行相同检查。Maven 集成测试使用 Testcontainers 启动临时 PostgreSQL。验证脚本使用独立 Compose 项目、空卷、随机本机端口和临时凭据，运行后停止该项目并保留验证卷。脚本的输出会记录项目名。
 
-`node ops/verify-source.mjs --agent-stub` 在隔离环境运行受控模型替身和两条调查流程。取得模型授权并配置上述模型变量后，`node ops/verify-source.mjs --agent-model` 使用同一套合成业务样板各执行一次真实模型请求。v0.2.2 的正式镜像已使用 `gpt-5.4-mini` 完成质量异常与交期风险调查。订单、物流发货和追溯使用合成数据，现场 ERP、物流承运商及设备接入未验收。
+`node ops/verify-source.mjs --agent-stub` 在隔离环境使用模型替身运行两条调查流程，v0.2.3 的发布验收使用这一路径。取得模型授权并配置上述模型变量后，`node ops/verify-source.mjs --agent-model` 使用同一套合成业务样板各执行一次真实模型请求。v0.2.2 的正式镜像曾使用 `gpt-5.4-mini` 完成质量异常与交期风险调查。订单、物流发货和追溯使用合成数据，现场 ERP、物流承运商及设备接入未验收。
 
 参与方式见[开发贡献指南](CONTRIBUTING.md)，安全问题请按[报告流程](SECURITY.md)提交。项目使用 [MIT 许可证](LICENSE)，第三方组件的许可见[第三方说明](THIRD_PARTY.md)。
