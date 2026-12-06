@@ -68,9 +68,9 @@ async function save() {
       : kind.value === 'routes' ? { steps: form.steps.map(step => ({ ...step, processSpecId: step.processSpecId || null })) } : { criteria: form.criteria }
     body = { materialId: form.materialId, version: item.value?.version ?? 0, ...details }
   } else if (kind.value === 'devices') {
-    body = { code: form.code, name: form.name, enabled: form.enabled, capabilities: form.capabilities, shifts: form.shifts,
+    body = { code: form.code.toUpperCase(), name: form.name, enabled: form.enabled, capabilities: form.capabilities, shifts: form.shifts,
       version: item.value?.version ?? 0 }
-  } else body = { code: form.code, name: form.name }
+  } else body = { code: form.code.toUpperCase(), name: form.name }
   if (await submit(base + (item.value ? '/' + item.value.id : ''), body, item.value ? 'PUT' : 'POST', false)) {
     reset()
     await load(0)
@@ -102,7 +102,8 @@ onMounted(() => { reset(); void load() })
           :disabled="!!item" required @update:model-value="form.steps.forEach(step => step.processSpecId = '')"
           @session-expired="emit('sessionExpired')" />
         <template v-else>
-          <label>编码<input v-model.trim="form.code" required :readonly="!!item" maxlength="32"></label>
+          <label>编码<input v-model.trim="form.code" required :readonly="!!item" maxlength="32"
+            pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,31}" title="以字母或数字开头，可用字母、数字、下划线、点和连字符"></label>
           <label>名称<input v-model.trim="form.name" required maxlength="100"></label>
         </template>
         <label v-if="kind === 'finalSpecs' || kind === 'processSpecs'">{{ kind === 'finalSpecs' ? '终检要求' : '过程检验要求' }}<textarea v-model.trim="form.criteria" required maxlength="2000"></textarea></label>

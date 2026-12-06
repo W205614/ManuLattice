@@ -94,7 +94,7 @@ watch(() => route.query.task, id => {
       <thead><tr><th>设备</th><th>任务</th><th>到期日</th><th>状态</th></tr></thead>
       <tbody><tr v-for="row in tasks" :key="row.id">
         <td>{{ row.deviceCode }}</td><th scope="row"><button @click="select(row.id)">{{ labels[row.kind] }} · {{ row.description }}</button></th>
-        <td>{{ row.dueDate ?? '—' }}</td><td>{{ states[row.state] }}</td>
+        <td>{{ row.dueDate?.slice(0, 10) ?? '—' }}</td><td>{{ states[row.state] }}</td>
       </tr></tbody></table></div>
     <p v-if="!loading && !tasks.length">暂无设备维护任务。</p>
     <div class="actions"><button :disabled="loading || page === 0" @click="load(page - 1)">上一页</button>

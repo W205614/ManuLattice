@@ -35,7 +35,6 @@ export async function write<T>(path: string, method: 'POST' | 'PUT', data?: obje
 
 export async function openSession(username: string, password: string) {
   await write('/session/login', 'POST', new URLSearchParams({ username, password }))
-  await csrf()
 }
 
 export async function closeSession() {

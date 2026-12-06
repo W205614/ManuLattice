@@ -100,7 +100,17 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
   for(let serial=1;serial<=101;serial++) {
     await post(sales,'/production/catalog/customers',{code:`CATALOG-${String(serial).padStart(3,'0')}`,name:`合成目录客户 ${serial}`})
   }
-  const cut=await post(planner,'/production/catalog/operations',{code:'WEB3-CUT',name:'切割'})
+  await link(planner,'生产资料').click()
+  await planner.getByRole('button',{name:'工序',exact:true}).click()
+  await planner.getByLabel('编码',{exact:true}).fill('web3-cut')
+  await planner.getByLabel('名称',{exact:true}).fill('切割')
+  const savedOperation=planner.waitForResponse(response=>response.url()===new URL(base+'/production/catalog/operations',planner.url()).href
+    &&response.request().method()==='POST')
+  await planner.getByRole('button',{name:'保存工序',exact:true}).click()
+  const operation=await savedOperation
+  expect(operation.status()).toBe(200)
+  const cut=await operation.json() as Result
+  await expect(planner.getByRole('row').filter({hasText:'WEB3-CUT'})).toContainText('切割')
   const bend=await post(planner,'/production/catalog/operations',{code:'WEB3-BEND',name:'折弯'})
   const shifts=Array.from({length:7},(_,index)=>({weekday:index+1,start:'00:00',end:'23:59'}))
   const cutter=await post(planner,'/production/catalog/devices',{code:'WEB3-CUTTER',name:'切割机',enabled:true,capabilities:[cut.id],shifts})
@@ -560,9 +570,11 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
   await expect(riskRows).toContainText('排产或停机风险')
 
   const maintainer=await worker('web3-maintenance','MAINTENANCE')
+  await post(maintainer,'/maintenance',{deviceId:cutter.id,kind:'SERVICE',description:'切割设备周期保养',dueDate:soon,intervalDays:7})
   await post(maintainer,'/maintenance',{deviceId:cutter.id,kind:'REPAIR',description:'检查切割设备'})
   const otherTask=await post(maintainer,'/maintenance',{deviceId:bender.id,kind:'REPAIR',description:'检查折弯设备'})
   await maintainer.goto('/factories/'+factoryId+'/maintenance')
+  await expect(maintainer.getByRole('row').filter({hasText:'切割设备周期保养'}).getByRole('cell',{name:soon,exact:true})).toBeVisible()
   await maintainer.getByRole('button',{name:/检查切割设备/}).click()
   await expect(maintainer.getByRole('button',{name:'领取维护',exact:true})).toBeVisible()
   await maintainer.route('**/maintenance/'+otherTask.id,route=>route.fulfill({status:503}),{times:1})

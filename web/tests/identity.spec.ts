@@ -106,6 +106,7 @@ test('工厂从空库引导，浏览器创建岗位账号并核对厂级会话�
   try {
     await writeCommitted
     await picker.selectOption(eastId)
+    await expect(worker).toHaveURL(new RegExp(`/factories/${eastId}$`))
     await expect(worker.getByRole('heading', { name: '东厂', exact: true })).toBeVisible()
   } finally {
     releaseWrite()

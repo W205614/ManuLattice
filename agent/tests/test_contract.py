@@ -45,14 +45,14 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
                     "referenceIds": ["E1"],
                 }],
             })}}],
-            "usage": {"prompt_tokens": 10, "completion_tokens": 15},
+            "usage": {"prompt_tokens": 10, "completion_tokens": 100_001},
         })
 
     async def test_only_fixed_model_endpoint_and_data_contract(self):
         response = await self.client.post("/investigate", headers=self.headers, json=self.input)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "COMPLETED")
-        self.assertEqual(response.json()["usage"], {"inputTokens": 10, "outputTokens": 15})
+        self.assertEqual(response.json()["usage"], {"inputTokens": 10, "outputTokens": 100_001})
         self.assertEqual(response.json()["decision"]["suggestions"][0]["references"],
                          [{"sourceId": "source", "excerpt": USER_FACT}])
         self.assertEqual(len(self.calls), 1)
@@ -60,6 +60,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         request = json.loads(self.calls[0].content)
         self.assertNotIn(TOKEN, self.calls[0].content.decode())
         self.assertNotIn("tools", request)
+        self.assertNotIn("max_completion_tokens", request)
         self.assertFalse(request["store"])
         supplied = json.loads(request["messages"][1]["content"])
         self.assertEqual(supplied.pop("references")["E1"], {"sourceId": "source", "excerpt": USER_FACT})
