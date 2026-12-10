@@ -48,17 +48,33 @@ jobs:
           fi
           mkdir -p .local/release
           for component in api web agent; do
-            context=$component
-            if [[ "$component" == api ]]; then context=backend; fi
             ref="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/manulattice-${component}:${RELEASE_VERSION}"
-            docker build --pull --platform linux/amd64 --build-context project_legal=. \
-              --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
-              --label "org.opencontainers.image.version=${RELEASE_VERSION}" \
-              -t "$ref" "$context"
+            printf 'MANULATTICE_%s_IMAGE=%s\n' "${component^^}" "$ref"
+          done > .local/release/images.env
+          set -a
+          source .local/release/images.env
+          set +a
+          cat > .local/release/compose.labels.yaml <<'EOF'
+          x-release: &release
+            platform: linux/amd64
+            build:
+              labels:
+                org.opencontainers.image.revision: ${GITHUB_SHA}
+                org.opencontainers.image.version: ${RELEASE_VERSION}
+          services:
+            api: *release
+            web: *release
+            agent: *release
+          EOF
+          MANULATTICE_MODEL_ENDPOINT=http://model-fixture:8001/v1/chat/completions \
+          MANULATTICE_MODEL_NAME=synthetic-model \
+            docker compose -f compose.yaml -f compose.source.yaml -f compose.agent.yaml \
+              -f compose.agent.source.yaml -f .local/release/compose.labels.yaml build api web agent
+          for ref in "$MANULATTICE_API_IMAGE" "$MANULATTICE_WEB_IMAGE" "$MANULATTICE_AGENT_IMAGE"; do
             docker image inspect "$ref" --format '{{json .RootFS.Layers}} {{.Id}} {{.Os}}/{{.Architecture}}' \
               >> .local/release/candidate-identities.txt
-            printf 'MANULATTICE_%s_IMAGE=%s\n' "${component^^}" "$ref" >> "$GITHUB_ENV"
           done
+          cat .local/release/images.env >> "$GITHUB_ENV"
       - name: Validate exact candidate images
         run: |
           set -euo pipefail
