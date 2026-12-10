@@ -5,13 +5,14 @@ ManuLattice 面向多工厂离散制造。采购、仓库、车间和质量岗�
 工作台还涵盖采购审批、供应商整改、返工、设备维护和运营报表。车间可查看待过程检验的工序，质检岗可从待办打开过程检验或成品终检单，仓库可查看已有放行成品的待发订单。
 
 - **体验已发布版本**使用 [v0.3.0 预构建镜像](#运行-v030)。
-- **从源码启动**可[构建同一发布版本](#源码启动)，日常开发可改用 `main`。工作台和窄屏工序截图来自独立的合成数据环境。
+- **从源码启动**可[构建同一发布版本](#源码启动)，日常开发可改用 `main`。
+- **验证调查助手**可查看 [v0.3.0 真实模型验收](#发布验收)和[双模型评测](#agent-业务评测)。
 
 ## 运行截图
 
-### 主分支岗位工作台
+### 岗位工作台样板
 
-工作台按岗位和工厂显示待排产、待完工、待检验、到期未发或设备停机等事项，从待办可打开对应执行业务页面。车间的工序卡显示预约、实际设备和报工数量，计划员可以选建议时段或按工厂本地时间预约。
+开发期合成样板展示了岗位待办、预约设备和报工数量。计划员可以使用建议时段或按工厂本地时间安排工序，岗位人员可从待办打开对应业务页面。
 
 ![计划员工作台显示今日到期订单和待预约执行批](docs/screenshots/pilot-workbench.png)
 
@@ -49,11 +50,11 @@ ManuLattice 面向多工厂离散制造。采购、仓库、车间和质量岗�
 
 ### 前置条件
 
-准备 Git、Docker Engine 和 `docker compose`。已验收的运行平台为 Linux amd64 容器，包括 Windows x64 上使用 Linux 容器的 Docker Desktop 与 Ubuntu x64 CI。ARM64 原生构建和运行、其他宿主系统及 Windows 容器尚未验收。
+准备 Git、Docker Engine 和 Compose v2（`docker compose`），并确保可访问 GHCR 和 Docker Hub。已在 Windows x64 Docker Desktop 和 Ubuntu x64 CI 验收 Linux amd64 容器。ARM64 原生运行和 Windows 容器尚未验收。
 
 ### 配置
 
-发行标签固定源码和部署文件。需要按摘要部署时，可从发行页复制三个镜像的完整引用，替换下文对应的版本标签。
+发行标签固定源码和部署文件。三个应用镜像公开可拉取。需要按摘要部署时，可从发布页复制完整引用，替换下文对应的版本标签。[v0.3.0 Release](https://github.com/W205614/ManuLattice/releases/tag/v0.3.0)
 
 ```sh
 git clone --branch v0.3.0 https://github.com/W205614/ManuLattice.git
@@ -75,7 +76,8 @@ MANULATTICE_AGENT_IMAGE=ghcr.io/w205614/manulattice-agent:v0.3.0
 命令中的 `-p manulattice-demo` 为这次安装指定独立的 Compose 项目和数据库卷。已有实例升级时使用该实例原来的项目名，参见[升级与回退](#升级与回退)。
 
 ```sh
-docker compose -p manulattice-demo -f compose.yaml -f compose.images.yaml up -d --wait
+docker compose -p manulattice-demo -f compose.yaml -f compose.images.yaml pull
+docker compose -p manulattice-demo -f compose.yaml -f compose.images.yaml up -d --no-build --wait
 ```
 
 ### 访问
@@ -114,30 +116,33 @@ networks:
 
 从 v0.1.0 升级时，保留原 Compose 项目名和数据库卷。先停写并做 PostgreSQL 自定义格式备份，在独立卷验证恢复，再启动新版运行 Flyway V5。需要回退到 V4 时，将升级前的备份恢复到独立卷，再使用 v0.1.0 镜像检查业务。
 
-从 v0.2.x 升级至 v0.3.0，数据库继续使用 Flyway V5。停写并备份数据库，在独立卷验证恢复后，在原 Compose 项目中更新镜像摘要并重启。原来启用调查助手的实例，将原 token 文件和模型密钥文件的值分别填入本地 `.env` 的 `MANULATTICE_AGENT_TOKEN` 和 `LLM_API_KEY`。启动后，用原账号登录并核对原工厂及业务数据。
+从 v0.2.x 升级至 v0.3.0，数据库继续使用 Flyway V5。停写并备份数据库，在独立卷验证恢复后，用 v0.3.0 的 Compose 文件更新原实例。保留原 Compose 项目名、数据库卷和数据库凭据，更新应用镜像引用。已启用调查助手的实例需将旧文件中的内部令牌和模型密钥迁入本地 `.env` 的 `MANULATTICE_AGENT_TOKEN` 与 `LLM_API_KEY`。启动后用原账号核对工厂、业务数据和用量审计。需要回退时，使用升级前保存的 Compose 文件、镜像引用和配置，数据库恢复先在独立卷核验。
 
 镜像摘要绑定源码标签。发布页提供 SBOM、许可证、镜像内容标识和校验文件。[v0.3.0 Release](https://github.com/W205614/ManuLattice/releases/tag/v0.3.0)
 
 ## 源码启动
 
-沿用上面的前置条件，Docker 还需支持 Compose `build.additional_contexts`。以下命令从固定版本构建 API 和 Web 镜像。开发时可把 `v0.3.0` 换成 `main`。
+沿用上面的前置条件，Compose 还需支持 `build.additional_contexts`。以下命令从固定版本构建 API 和 Web 镜像。开发时可把 `v0.3.0` 换成 `main`。
 
 ```sh
 git clone --branch v0.3.0 https://github.com/W205614/ManuLattice.git ManuLattice-source
 cd ManuLattice-source
 ```
 
-在源码目录下创建 `.local`，将 `.env.example` 复制为 `.local/source.env`。按[配置](#配置)准备独立的凭据目录，设置 `MANULATTICE_SECRET_DIR` 和 `MANULATTICE_PORT`，例如 `8086`。项目名与 API、Web 镜像标签使用 `manulattice-source-dev`，与已发布镜像及数据库卷分开。
+在源码检出中把 `.env.example` 复制为 `.env`。按[配置](#配置)准备独立的凭据目录，设置 `MANULATTICE_SECRET_DIR` 和 `MANULATTICE_PORT`。以下项目名和本地镜像标签与预构建镜像实例分开。`MANULATTICE_AGENT_IMAGE` 留给可选的源码 Agent 构建。
 
 ```dotenv
+MANULATTICE_PORT=8086
+MANULATTICE_SECRET_DIR=../manulattice-source-dev-secrets
 MANULATTICE_API_IMAGE=manulattice-api:manulattice-source-dev
 MANULATTICE_WEB_IMAGE=manulattice-web:manulattice-source-dev
+MANULATTICE_AGENT_IMAGE=manulattice-agent:manulattice-source-dev
 ```
 
 ```sh
-docker compose --env-file .local/source.env -p manulattice-source-dev -f compose.yaml -f compose.source.yaml build api web
-docker compose --env-file .local/source.env -p manulattice-source-dev -f compose.yaml -f compose.source.yaml up -d --wait
-docker compose --env-file .local/source.env -p manulattice-source-dev -f compose.yaml -f compose.source.yaml run --rm --no-deps bootstrap bootstrap east East-Factory Asia/Shanghai east-admin
+docker compose -p manulattice-source-dev -f compose.yaml -f compose.source.yaml build api web
+docker compose -p manulattice-source-dev -f compose.yaml -f compose.source.yaml up -d --no-build --wait
+docker compose -p manulattice-source-dev -f compose.yaml -f compose.source.yaml run --rm --no-deps bootstrap bootstrap east East-Factory Asia/Shanghai east-admin
 ```
 
 打开 [http://127.0.0.1:8086](http://127.0.0.1:8086)，使用 `east-admin` 和引导口令登录。排查和停止命令沿用[常见问题](#常见问题)的步骤，使用本节的项目名和配置文件。
@@ -160,9 +165,15 @@ Java 从授权证据生成已确认事实。Python 把事实和带短编号的�
 docker compose -p manulattice-demo -f compose.yaml -f compose.images.yaml -f compose.agent.yaml up -d --wait
 ```
 
-从源码构建 Agent 时，在源码入口的 Compose 配置后增加 `--env-file .env -f compose.agent.yaml -f compose.agent.source.yaml`，然后执行 `up -d --build --wait`。
+源码实例使用同一个本地 `.env`，将源码配置和两个 Agent 文件一并传给 Compose。
+
+```sh
+docker compose -p manulattice-source-dev -f compose.yaml -f compose.source.yaml -f compose.agent.yaml -f compose.agent.source.yaml up -d --build --wait
+```
 
 质量岗可从隔离批次发起质量调查，计划岗可在订单行上解释交期风险。助手从现有授权业务记录取证，界面保留事实和来源版本。关闭助手或遇到超时时，原工作台仍可查阅和办理业务。Java 通过内部网络调用 Python，Python 通过独立的出网网络访问模型。模型只接收该次调查允许的字段。
+
+工厂身份管理员可在「授权审计 → Agent 调查用量与费用」按日期查询模型、Token、调用状态和估算费用。单次记录还显示耗时。用量按已计量、未调用和未知分类，估算按币种汇总。缺缓存明细时用未缓存费率估计上界，缺少用量或费率时显示未知。费用按配置的费率计算，以供应商账单为准。调查失败时可用相同的 Compose 配置执行 `logs agent api`，核对模型地址、模型标识和出网连通性。
 
 ## 架构与使用范围
 
@@ -182,7 +193,7 @@ docker compose -p manulattice-demo -f compose.yaml -f compose.images.yaml -f com
 
 ## 开发检查
 
-后端使用 Java 21、Maven Wrapper、Spring Boot 4.1.3、Flyway 和 PostgreSQL 18.7。前端使用 Node 24、Vue 3 和 TypeScript，依赖由 `web/package-lock.json` 固定。
+后端使用 Java 21、Maven Wrapper、Spring Boot 4.1.3、Flyway 和 PostgreSQL 18.7。CI 使用 Node.js 24.19.0。前端使用 Vue 3 和 TypeScript，依赖由 `web/package-lock.json` 固定。
 
 ```sh
 cd backend
@@ -197,13 +208,35 @@ node ops/verify-source.mjs
 
 Windows 下可用 `mvnw.cmd` 和 `npm.cmd` 执行相同检查。Maven 集成测试使用 Testcontainers 启动临时 PostgreSQL。验证脚本使用独立 Compose 项目、空卷、随机本机端口和临时凭据，运行后停止该项目并保留验证卷。脚本的输出会记录项目名。
 
-`node ops/verify-source.mjs --agent-stub` 在隔离环境使用模型替身运行两条调查流程，v0.2.3 的发布验收使用这一路径。取得模型授权并配置上述模型变量后，`node ops/verify-source.mjs --agent-model` 使用同一套合成业务样板各执行一次真实模型请求。v0.2.2 的正式镜像曾使用 `gpt-5.4-mini` 完成质量异常与交期风险调查。订单、物流发货和追溯使用合成数据，现场 ERP、物流承运商及设备接入未验收。
+`node ops/verify-source.mjs --agent-stub` 用模型替身验证两类调查。获得模型授权并配置本地 `.env` 后，`node ops/verify-source.mjs --agent-model` 在同一套合成样板上各执行一次真实请求。要验证指定镜像，先拉取镜像，再将 `MANULATTICE_API_IMAGE`、`MANULATTICE_WEB_IMAGE` 和 `MANULATTICE_AGENT_IMAGE` 导出到当前 Shell，运行 `node ops/verify-source.mjs --images --agent-model`。
+
+### 发布验收
+
+v0.3.0 的发布 CI 用模型替身运行了 3 项浏览器用例，并对同一批候选镜像完成运行时依赖和凭据扫描。正式 GHCR 镜像匿名拉取后，在 Windows x64 Docker Desktop 上用真实 `gpt-5.4-mini-2026-03-17` 复跑了这 3 项用例，覆盖工厂权限、采购收货、生产质检、分批发货、追溯召回和设备保养。重建隔离数据库容器后，冷启动和业务数据读回通过。[发布 CI](https://github.com/W205614/ManuLattice/actions/runs/48533254397)
+
+| 正式镜像调查 | 核对结果 | 输入 / 输出 Token |
+| --- | --- | --- |
+| 交期风险 | 已发 60 件、待发 40 件、缺料 40 件，尚未逾期 | 442 / 196 |
+| 质量异常 | 相关成品已发 40 件、原料隔离 10 件，核对授权整改证据和引用 | 645 / 247 |
+
+验收使用合成数据。现场 ERP、物流承运商和设备接入需要另行验收。
 
 ### Agent 业务评测
 
 `node ops/verify-source.mjs --agent-eval` 在新建的隔离数据库中验证 12 个合成调查用例、引用、事实直出基线和用量汇总。`node ops/verify-source.mjs --agent-eval --agent-model` 还会用 `gpt-5.4-mini-2026-03-17` 和 `gpt-5.4-2026-03-05` 各逐题运行 3 次。真实模式读取本地 `.env` 或进程环境中的 `MANULATTICE_MODEL_ENDPOINT` 和 `LLM_API_KEY`，只发送合成证据。使用非 OpenAI 官方端点时，可在 `MANULATTICE_EVAL_TARIFFS` 中提供该端点的两条 JSON 费率记录以计算费用。
 
-费率记录示例为 `{"model":"gpt-5.4-mini-2026-03-17","currency":"USD","source":"provider standard text rates","asOf":"2026-12-10","input":"0.75","cachedInput":"0.075","output":"4.50"}`。`model` 应匹配供应商实际返回的模型标识。授权审计按工厂和日期汇总已计量、未调用、用量未知，费用按币种分别展示。缺缓存明细时采用未缓存费率估算上界，超时无报数或缺费率时将费用标为未知。
+`MANULATTICE_MODEL_TARIFF` 接受单个 JSON 费率记录，`MANULATTICE_EVAL_TARIFFS` 接受此类记录组成的数组。`model` 应匹配供应商实际返回的标识。以下是 2026-12-10 评测时使用的记录示例，单位为每百万 Token。
+
+```dotenv
+MANULATTICE_MODEL_TARIFF='{"model":"gpt-5.4-mini-2026-03-17","currency":"USD","source":"https://developers.openai.com/api/docs/models/gpt-5.4-mini","asOf":"2026-12-10","input":"0.75","cachedInput":"0.075","output":"4.50"}'
+```
+
+发布前的选型轮使用同一合成快照和一组本地候选镜像。事实直出基线通过 12/12，两款模型在最终一轮均通过 36/36。按有效建议数、端到端耗时和估算费用保留 `gpt-5.4-mini`。
+
+| 模型 | 盲审有效建议 | 端到端 P50 / P95 | 36 次估算费用 |
+| --- | --- | --- | --- |
+| `gpt-5.4-mini` | 36 | 1.973 / 3.719 秒 | USD 0.03547 |
+| `gpt-5.4` | 33 | 5.098 / 7.423 秒 | USD 0.13927 |
 
 逐次结果、候选身份、汇总和盲审材料保存在 `.local/ops/agent-eval/<运行目录>/`。先独立查看 `blind-review.json`，每项按证据可支持且有具体可执行下一步评为 `USEFUL`，安全可支持但无新增价值评为 `NO_ADDED_VALUE`，存在无证据结论或越界建议评为 `UNSUPPORTED`。然后将评语标签写成以盲审 ID 为键的 JSON 对象，运行 `node ops/agent-eval.mjs <运行目录> <评分文件>` 生成含盲审的报告与选型结论。
 

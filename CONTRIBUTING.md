@@ -1,9 +1,11 @@
 # 参与开发
 
-现有体系按厂级权限、业务事务、检查和发布入口维护。开始工作前从 README 的源码入口确认运行环境和相应角色，使用隔离项目及合成数据复现行为。
+开始工作前查看[源码启动](README.md#源码启动)和[开发检查](README.md#开发检查)，使用独立 Compose 项目和合成数据复现行为。
 
-提交业务变更时，说明受影响流程以及已运行的检查。后端使用 Maven Wrapper 和真实 PostgreSQL 集成测试，前端使用 `npm ci`、`npm run build` 与 Playwright。Agent 变更还应运行 Python 契约测试和 `node ops/verify-source.mjs --agent-stub`。涉及库存、状态审批或排产的改动应核对失败和并发场景。
+提交业务变更时，说明受影响流程以及已运行的检查。后端使用 Maven Wrapper 和真实 PostgreSQL 集成测试，前端使用 `npm ci`、`npm run build` 与 Playwright。修改 Agent 时，运行 Python 契约测试和 `node ops/verify-source.mjs --agent-stub`。涉及事实提取、证据引用或用量汇总时，再运行 `node ops/verify-source.mjs --agent-eval`。获得模型授权后，可按[双模型评测说明](README.md#agent-业务评测)复核模型选型。涉及库存、状态审批或排产的改动应核对失败和并发场景。
 
 修改岗位工作台、目录搜索或追溯时，使用不同岗位的合成账号验证端到端操作。覆盖越权访问、首屏之外的目录记录，以及追溯条件变化或查询失败后旧结果是否隐藏。车间页面改动应检查窄屏和工厂时区。推送后按提交 SHA 核对[后端、Agent 契约和源码浏览器检查](.github/workflows/checks.yml)。
 
-公开贡献只包含源码、合成夹具和可分发说明。真实凭据、业务数据、内部运行日志和恢复集保存在仓库之外。应用发布采用 OCI 镜像，镜像和 SBOM 关联同一版本的 Git 标签。
+公开贡献只包含源码、合成夹具和可分发说明。真实凭据、业务数据、内部运行日志和恢复集留在本机，Agent 密钥保存在 Git 忽略的 `.env`。
+
+维护者在发布提交上手动运行 [OCI 发布工作流](.github/workflows/release.yml)，指定版本号。工作流构建、验证并扫描 API、Web 和 Agent 镜像，推送镜像并创建 Release 草稿。从 GHCR 拉取并验收后，再给同一源码提交推送 Git 标签并公开 Release。发布页记录镜像摘要、SBOM 和许可证。
