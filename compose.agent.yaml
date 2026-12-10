@@ -3,6 +3,7 @@ services:
     environment:
       AGENT_ENABLED: "true"
       AGENT_ENDPOINT: http://agent:8090/investigate
+      AGENT_MODEL: "${MANULATTICE_MODEL_NAME:?Set the model name}"
     secrets:
       - source: investigation_token
         target: agent.token
@@ -13,6 +14,7 @@ services:
     environment:
       MODEL_ENDPOINT: "${MANULATTICE_MODEL_ENDPOINT:?Set the model chat completions endpoint}"
       MODEL_NAME: "${MANULATTICE_MODEL_NAME:?Set the model name}"
+      MODEL_TARIFF: "${MANULATTICE_MODEL_TARIFF:-}"
     secrets:
       - source: investigation_token
         target: agent.token
@@ -29,6 +31,6 @@ networks:
 
 secrets:
   investigation_token:
-    file: "${MANULATTICE_AGENT_TOKEN_FILE:?Set the investigation service token file path}"
+    environment: MANULATTICE_AGENT_TOKEN
   investigation_model_key:
-    file: "${MANULATTICE_MODEL_KEY_FILE:?Set the model key file path}"
+    environment: LLM_API_KEY

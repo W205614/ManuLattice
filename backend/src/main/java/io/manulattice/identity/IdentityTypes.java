@@ -1,6 +1,7 @@
 package io.manulattice.identity;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Set;
@@ -37,4 +38,9 @@ public final class IdentityTypes {
 
     record AuditEvent(UUID id, UUID actorId, String actorUsername, String action, UUID objectId,
                       long objectVersion, OffsetDateTime occurredAt, UUID requestId, String summary) {}
+    record InvestigationUsageReport(LocalDate from, LocalDate to, List<InvestigationUsageRow> rows) {}
+    record InvestigationUsageRow(LocalDate date, String scenario, String model, String currency,
+                                 long investigations, long measured, long notCalled, long unknownUsage,
+                                 String inputTokens, String cachedInputTokens, String outputTokens,
+                                 String estimatedCost, long upperBounds, long unknownCost) {}
 }

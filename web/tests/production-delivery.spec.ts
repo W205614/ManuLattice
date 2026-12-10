@@ -75,8 +75,8 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     expect(result.status).toBe('COMPLETED')
     await expect(page.getByRole('heading',{name:'已确认事实',exact:true})).toBeVisible({timeout:25000})
     console.log(scenario+' '+process.env.MANULATTICE_E2E_AGENT+' '+JSON.stringify({
-      investigationId:result.investigationId,inputTokens:result.usage.inputTokens,
-      outputTokens:result.usage.outputTokens,milliseconds:Date.now()-started,
+      investigationId:result.investigationId,model:result.model,usageState:result.usageState,
+      inputTokens:result.usage?.inputTokens,outputTokens:result.usage?.outputTokens,milliseconds:Date.now()-started,
     }))
     for (const reference of await page.getByRole('link',{name:'查看授权业务记录'}).all()) {
       const address=await reference.getAttribute('href')
@@ -479,6 +479,13 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     await runInvestigation(inspector,'QUALITY',parents[1]!)
     await expect(inspector.getByText(/相关成品 40 件，已发货 40 件，追溯范围内隔离在库 10 件/)).toBeVisible()
     await expect(inspector.getByText(/获准用于本次调查的整改 TXT 摘录/)).toBeVisible()
+    expect((await inspector.request.get(base+'/audit/investigation-usage')).status()).toBe(403)
+    await admin.goto('/factories/'+factoryId+'/audit')
+    await admin.getByText('Agent 调查用量与费用',{exact:true}).click()
+    const usage=admin.getByRole('region',{name:'Agent 调查用量汇总'})
+    await expect(usage).toContainText('质量异常')
+    await expect(usage).toContainText('交期风险')
+    if(process.env.MANULATTICE_E2E_AGENT==='stub') await expect(usage).toContainText('输入 200')
   }
   await inspector.goto('/factories/'+factoryId+'/lot-quality?lot='+parents[1])
   await inspector.getByRole('link',{name:'从此批次发起召回',exact:true}).click()

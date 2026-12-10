@@ -7,11 +7,13 @@ import io.manulattice.identity.FactoryAuthorization.Scope;
 import io.manulattice.operations.BusinessCommands;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
@@ -39,6 +41,7 @@ class InvestigationService {
     }
 
     Result investigate(UUID factory,UUID actor,Scenario scenario,UUID target,UUID request) {
+        long started=System.nanoTime();
         UUID investigation=UUID.randomUUID();
         boolean acquired=client.enabled()&&slots.tryAcquire();
         try {
@@ -55,12 +58,12 @@ class InvestigationService {
             }
             final var initial=first;
             final var response=model;
-            var used=usage(response);
             try {
                 return write.execute(tx->conclude(recheck(factory,actor,scenario),investigation,request,scenario,target,
-                        captured,initial,response,used));
+                        captured,initial,response,started));
             } catch(AuthorizationChanged revoked) {
-                write.executeWithoutResult(tx->audit(start.scope(),investigation,request,scenario,target,captured,"AUTHORIZATION_CHANGED",used));
+                write.executeWithoutResult(tx->audit(start.scope(),investigation,request,scenario,target,captured,
+                        "AUTHORIZATION_CHANGED",metrics(initial,response,started)));
                 throw (ApiException)revoked.getCause();
             }
         } finally {
@@ -69,17 +72,18 @@ class InvestigationService {
     }
 
     private Result conclude(Scope current,UUID investigation,UUID request,Scenario scenario,UUID target,
-                            Snapshot captured,Status initial,Reply response,Usage used) {
+                            Snapshot captured,Status initial,Reply response,long started) {
         Status status=initial==null?status(response):initial;
         if(status==Status.COMPLETED&&!valid(captured,response.decision())) status=Status.INVALID_MODEL;
         if(status==Status.COMPLETED) {
             var latest=evidence.build(current,scenario,target);
             if(!captured.input().equals(latest.input())||!captured.sources().equals(latest.sources())) status=Status.STALE;
         }
-        audit(current,investigation,request,scenario,target,captured,status.name(),used);
+        var run=metrics(initial,response,started);
+        audit(current,investigation,request,scenario,target,captured,status.name(),run);
         if(status!=Status.COMPLETED) {
             return new Result(investigation,scenario,status,captured.capturedAt(),captured.input().truncated(),
-                    List.of(),List.of(),List.of(),List.of(),used);
+                    List.of(),List.of(),List.of(),List.of(),run.usage(),run.state(),run.model(),run.elapsedMs());
         }
         var decision=response.decision();
         var selected=captured.input().facts().stream().filter(fact->decision.factIds().contains(fact.id())).toList();
@@ -89,7 +93,7 @@ class InvestigationService {
         decision.suggestions().forEach(text->text.references().forEach(ref->included.add(ref.sourceId())));
         var sources=captured.sources().stream().filter(source->included.contains(source.sourceId())).toList();
         return new Result(investigation,scenario,status,captured.capturedAt(),captured.input().truncated(),
-                selected,decision.questions(),decision.suggestions(),sources,used);
+                selected,decision.questions(),decision.suggestions(),sources,run.usage(),run.state(),run.model(),run.elapsedMs());
     }
 
     private Scope recheck(UUID factory,UUID actor,Scenario scenario) {
@@ -101,17 +105,20 @@ class InvestigationService {
     }
 
     private void audit(Scope scope,UUID id,UUID request,Scenario scenario,UUID target,
-                       Snapshot snapshot,String status,Usage usage) {
-        commands.audit(scope,"INVESTIGATION_REVIEWED",id,1,request,Map.of("scenario",scenario,"targetId",target,"status",status,
+                       Snapshot snapshot,String status,Metrics run) {
+        var summary=new LinkedHashMap<String,Object>(Map.of("scenario",scenario,"targetId",target,"status",status,
                 "capturedAt",snapshot.capturedAt(),"truncated",snapshot.input().truncated(),"sources",
-                snapshot.sources().stream().map(source->Map.of("id",source.sourceId(),"version",source.version())).toList(),"usage",usage));
+                snapshot.sources().stream().map(source->Map.of("id",source.sourceId(),"version",source.version())).toList(),
+                "usageState",run.state(),"elapsedMs",run.elapsedMs()));
+        if(run.model()!=null) summary.put("model",run.model());
+        if(run.usage()!=null) summary.put("usage",run.usage());
+        commands.audit(scope,"INVESTIGATION_REVIEWED",id,1,request,summary);
     }
 
     private static Status status(Reply reply) {
         if(reply==null||reply.status()==null) return Status.INVALID_MODEL;
         return switch(reply.status()) {
-            case "COMPLETED" -> reply.decision()!=null&&reply.usage()!=null&&reply.usage().inputTokens()>=0
-                    &&reply.usage().outputTokens()>=0?Status.COMPLETED:Status.INVALID_MODEL;
+            case "COMPLETED" -> reply.decision()!=null?Status.COMPLETED:Status.INVALID_MODEL;
             case "TIMEOUT" -> Status.TIMEOUT;
             case "UNAVAILABLE" -> Status.UNAVAILABLE;
             case "INSUFFICIENT_EVIDENCE" -> Status.INSUFFICIENT_EVIDENCE;
@@ -119,9 +126,17 @@ class InvestigationService {
         };
     }
 
-    private static Usage usage(Reply reply) {
-        return reply!=null&&reply.usage()!=null&&reply.usage().inputTokens()>=0&&reply.usage().outputTokens()>=0
-                ?reply.usage():new Usage(0,0);
+    private static Metrics metrics(Status initial,Reply reply,long started) {
+        long elapsed=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started);
+        if(initial!=null||reply!=null&&"INSUFFICIENT_EVIDENCE".equals(reply.status())) {
+            return new Metrics(null,UsageState.NOT_CALLED,null,elapsed);
+        }
+        var usage=reply==null?null:reply.usage();
+        var model=reply==null?null:reply.model();
+        if(usage==null||usage.inputTokens()==null||usage.outputTokens()==null||usage.inputTokens()<0||usage.outputTokens()<0) {
+            return new Metrics(null,UsageState.UNKNOWN,model,elapsed);
+        }
+        return new Metrics(usage,UsageState.MEASURED,model,elapsed);
     }
 
     private static boolean valid(Snapshot captured,Decision decision) {
@@ -130,8 +145,11 @@ class InvestigationService {
         var validFacts=captured.input().facts().stream().map(Fact::id).collect(Collectors.toSet());
         Set<String> required=captured.input().scenario()==Scenario.QUALITY
                 ?Set.of(validFacts.contains("impact")?"impact":"impact-incomplete","lot-status"):Set.of("delivery-state");
-        if(!validFacts.containsAll(decision.factIds())||!decision.factIds().containsAll(required)
-                ||new HashSet<>(decision.factIds()).size()!=decision.factIds().size()) return false;
+        var selected=new HashSet<>(decision.factIds());
+        if(!validFacts.containsAll(selected)||!selected.containsAll(required)
+                ||selected.size()!=decision.factIds().size()) return false;
+        if(validFacts.stream().anyMatch(id->(id.startsWith("shipment-")||id.startsWith("shortage-")||
+                id.startsWith("downtime-")||id.equals("authorized-attachments"))&&!selected.contains(id))) return false;
         var sourceById=captured.sources().stream().collect(Collectors.toMap(Source::sourceId,Function.identity()));
         var text=new ArrayList<>(decision.questions());text.addAll(decision.suggestions());
         for(var item:text) {
@@ -147,6 +165,7 @@ class InvestigationService {
     }
 
     private record Capture(Scope scope,Snapshot snapshot) {}
+    private record Metrics(Usage usage,UsageState state,String model,long elapsedMs) {}
 
     private static final class AuthorizationChanged extends RuntimeException {
         private AuthorizationChanged(ApiException cause) { super(cause); }

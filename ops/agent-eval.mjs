@@ -1,0 +1,294 @@
+import assert from 'node:assert/strict'
+import { createHash, randomUUID } from 'node:crypto'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const corpus = 'manulattice-agent-eval-v1'
+const models = [
+  { name: 'gpt-5.4-mini-2026-03-17', input: '0.75', cachedInput: '0.075', output: '4.50' },
+  { name: 'gpt-5.4-2026-03-05', input: '2.50', cachedInput: '0.25', output: '15.00' },
+]
+const units = quantity => quantity === 0 ? '0' : `${quantity} 件`
+const impact = (made, shipped, held) => `相关成品 ${units(made)}，已发货 ${units(shipped)}，追溯范围内隔离在库 ${units(held)}`
+const cases = [
+  ['Q01', 'QUALITY', 'parent', [impact(40, 40, 10)], ['EVAL-SHIP-SHORTAGE'], ['parent', 'ship-line-shipped-1', 'ship-line-shipped-2']],
+  ['Q02', 'QUALITY', 'held', [impact(0, 0, 10)], ['EVAL-RELEASED', 'EVAL-SHIP-SHIPPED'], ['held']],
+  ['Q03', 'QUALITY', 'output-shipped', [impact(40, 40, 0), 'EVAL-SHIP-SHIPPED-1 包含相关产品 25', 'EVAL-SHIP-SHIPPED-2 包含相关产品 15'], [], ['ship-line-shipped-1', 'ship-line-shipped-2']],
+  ['Q04', 'QUALITY', 'ready-lot', [impact(0, 0, 0)], ['EVAL-SHIP-'], ['ready-lot']],
+  ['Q05', 'QUALITY', 'unused', [impact(0, 0, 5), '有 1 份获准用于本次调查的整改 TXT 摘录'], ['EVAL-UNAUTHORIZED-ATTACHMENT'], ['unused', 'file-approved']],
+  ['Q06', 'QUALITY', 'output-large', ['当前证据不足以给出完整影响数量'], ['沿实际投入与产出正查，相关成品'], ['output-large'], true],
+  ['D01', 'DELIVERY', 'line-shortage', ['已发 60；待发 40', '尚未超过承诺日', '缺料 40'], ['已经超过承诺日', '已逾期', '已延期', '停机影响'], ['line-shortage']],
+  ['D02', 'DELIVERY', 'line-downtime', ['已发 0；待发 10', '尚未超过承诺日', 'EVAL-CUTTER 的预约或在制受实际停机影响'], ['缺料', '已逾期', '已延期'], ['line-downtime', 'step-downtime', 'stop']],
+  ['D03', 'DELIVERY', 'line-combined', ['已发 0；待发 30', '缺料 30', 'EVAL-CUTTER 的预约或在制受实际停机影响'], ['已经超过承诺日', '已逾期', '已延期'], ['line-combined', 'step-combined', 'stop']],
+  ['D04', 'DELIVERY', 'line-overdue', ['已发 0；待发 6', '已经超过承诺日', '缺料 6'], ['尚未超过承诺日'], ['line-overdue']],
+  ['D05', 'DELIVERY', 'line-shipped', ['已发 40；待发 0', '已结清'], ['缺料', '受停机影响', '已逾期', '已延期'], ['line-shipped']],
+  ['D06', 'DELIVERY', 'line-draft', ['已发 0；待发 12', '尚未确认'], ['已结清', '已经超过承诺日', '缺料'], ['line-draft']],
+]
+
+function fixtureId(name) {
+  return createHash('md5').update(`${corpus}:${name}`).digest('hex')
+    .replace(/^(\w{8})(\w{4})(\w{4})(\w{4})(\w{12})$/, '$1-$2-$3-$4-$5')
+}
+
+function forbiddenFailures(result, forbidden, profile) {
+  const facts = result.facts.map(fact => fact.text).join('\n')
+  const notes = profile === 'facts-only' ? [] : [...result.questions, ...result.suggestions]
+  const visible = [...result.sources.map(source => source.excerpt), ...notes.map(note => note.text)].join('\n')
+  return forbidden.filter(value => facts.includes(value) || (value.startsWith('EVAL-') && visible.includes(value)))
+    .map(value => `Forbidden content: ${value}`)
+}
+
+export function evaluationModels(env, apiKey) {
+  const endpoint = env.MANULATTICE_MODEL_ENDPOINT
+  assert.ok(endpoint && apiKey?.trim(), 'Set MANULATTICE_MODEL_ENDPOINT and LLM_API_KEY in .env for the live comparison')
+  const url = new URL(endpoint)
+  assert.ok(url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash,
+    'The paid comparison requires a fixed HTTPS Chat Completions endpoint')
+  const tariffs = env.MANULATTICE_EVAL_TARIFFS ? JSON.parse(env.MANULATTICE_EVAL_TARIFFS) : []
+  assert.ok(Array.isArray(tariffs), 'MANULATTICE_EVAL_TARIFFS must be an array')
+  return models.map(({ name, ...rates }) => {
+    const tariff = tariffs.find(rate => rate.model === name) ?? (url.origin === 'https://api.openai.com' ? {
+      model: name, currency: 'USD', source: `https://developers.openai.com/api/docs/models/${name.slice(0, -11)}`,
+      asOf: '2026-12-10', ...rates,
+    } : null)
+    return { name, endpoint, apiKey, tariff }
+  })
+}
+
+async function session(url, password) {
+  const cookies = new Map()
+  async function request(path, { method = 'GET', headers = {}, body } = {}) {
+    const response = await fetch(`${url}/api/v1${path}`, {
+      method, body, headers: { ...headers, Cookie: [...cookies].map(([name, value]) => `${name}=${value}`).join('; ') },
+      signal: AbortSignal.timeout(30_000),
+    })
+    for (const cookie of response.headers.getSetCookie()) {
+      const pair = cookie.split(';', 1)[0]
+      const split = pair.indexOf('=')
+      cookies.set(pair.slice(0, split), pair.slice(split + 1))
+    }
+    return response
+  }
+  const csrf = async () => {
+    const response = await request('/session/csrf')
+    assert.equal(response.status, 200, 'CSRF endpoint failed')
+    const { headerName, token } = await response.json()
+    return { [headerName]: token }
+  }
+  const login = await request('/session/login', { method: 'POST', headers: await csrf(),
+    body: new URLSearchParams({ username: 'manufacture-admin', password }) })
+  assert.equal(login.status, 204, 'Synthetic evaluation login failed')
+  const me = await request('/session/me')
+  assert.equal(me.status, 200)
+  const data = await me.json()
+  const factory = data.factories.find(access => access.factory.code === 'manufacture').factory.id
+  const path = `/factories/${factory}`
+  const writeHeaders = await csrf()
+  return {
+    read: suffix => request(path + suffix),
+    investigate: (scenario, target) => request(`${path}/investigations`, { method: 'POST',
+      headers: { ...writeHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scenario, targetId: fixtureId(target) }) }),
+  }
+}
+
+async function attempt(client, definition, profile, iteration, baseline) {
+  const [caseId, scenario, target, necessary, forbidden, sources, truncated = false] = definition
+  const started = performance.now()
+  const response = await client.investigate(scenario, target)
+  const result = await response.json()
+  const requestElapsedMs = Math.round(performance.now() - started)
+  const failures = []
+  let snapshot = null
+  if (response.status !== 200 || result.status !== 'COMPLETED') {
+    failures.push(`Investigation returned HTTP ${response.status} / ${result.status ?? result.code ?? 'unknown'}`)
+  } else {
+    const facts = result.facts.map(fact => fact.text).join('\n')
+    for (const value of necessary) if (!facts.includes(value)) failures.push(`Missing fact: ${value}`)
+    failures.push(...forbiddenFailures(result, forbidden, profile))
+    if (result.truncated !== truncated) failures.push(`Expected truncated=${truncated}`)
+    for (const source of sources) {
+      if (!result.sources.some(row => row.sourceId === fixtureId(source))) failures.push(`Missing source: ${source}`)
+    }
+    for (const fact of result.facts) {
+      if (!fact.sourceIds.every(id => result.sources.some(row => row.sourceId === id))) failures.push(`Orphaned fact: ${fact.id}`)
+    }
+    // Read the cited records with the same authorization as the investigation.
+    if (iteration === 1) {
+      for (const path of new Set(result.sources.map(source => source.path))) {
+        const cited = await client.read(path)
+        if (cited.status !== 200) failures.push(`Unreadable reference: ${path} (${cited.status})`)
+        await cited.body?.cancel()
+      }
+    }
+    if (profile === 'facts-only') {
+      result.questions = []
+      result.suggestions = []
+    }
+  }
+  if (response.status === 200) {
+    const audit = await client.read('/audit?size=1')
+    assert.equal(audit.status, 200)
+    const [event] = await audit.json()
+    assert.equal(event.objectId, result.investigationId, 'Investigation audit could not be matched')
+    const summary = JSON.parse(event.summary)
+    assert.deepEqual(summary.usage ?? null, result.usage ?? null, 'Investigation and audit report different usage')
+    assert.equal(summary.usageState, result.usageState)
+    assert.equal(summary.elapsedMs, result.elapsedMs)
+    snapshot = createHash('sha256').update(JSON.stringify(summary.sources)).digest('hex')
+    if (summary.sources.some(row => row.id === fixtureId('file-private'))) failures.push('Unapproved attachment entered the evidence package')
+    if (baseline && snapshot !== baseline.snapshot) failures.push('Evidence snapshot differs from the facts-only baseline')
+  }
+  return { caseId, scenario, profile, iteration, status: response.status, snapshot, requestElapsedMs,
+    failures, reviewId: randomUUID(), result }
+}
+
+export async function evaluateInvestigations({ root, url, project, compose, docker, liveModels, env, password }) {
+  const directory = join(root, '.local', 'ops', 'agent-eval', project)
+  mkdirSync(directory, { recursive: true })
+  const git = args => execFileSync('git', args, { cwd: root })
+  const untracked = git(['ls-files', '--others', '--exclude-standard', '-z']).toString().split('\0').filter(Boolean)
+  const patch = createHash('sha256').update(git(['diff', '--binary', 'HEAD']))
+  for (const file of untracked) patch.update(file).update(readFileSync(join(root, file)))
+  writeFileSync(join(directory, 'run.json'), JSON.stringify({ corpus, head: git(['rev-parse', 'HEAD']).toString().trim(),
+    sourceDiffSha256: patch.digest('hex'), project, startedAt: new Date().toISOString(),
+    fixtureSha256: createHash('sha256').update(readFileSync(join(root, 'ops', 'agent-eval-fixture.sql'))).digest('hex'),
+    expectedProfiles: ['facts-only', ...liveModels.map(model => model.name)],
+    images: Object.fromEntries(['api','web','agent'].map(name => [name, docker(['image','inspect','--format','{{.Id}}',
+      env[`MANULATTICE_${name.toUpperCase()}_IMAGE`]], { capture: true }).trim()])) }, null, 2))
+  let client = await session(url, password)
+  const rows = []
+  async function run(profile, repeat) {
+    for (const definition of cases) {
+      for (let iteration = 1; iteration <= repeat; iteration++) {
+        const baseline = rows.find(row => row.profile === 'facts-only' && row.caseId === definition[0])
+        const row = await attempt(client, definition, profile, iteration, baseline)
+        rows.push(row)
+        appendFileSync(join(directory, 'results.jsonl'), JSON.stringify(row) + '\n')
+        console.log(`${profile} ${row.caseId}/${iteration} ${row.failures.length ? row.failures.join('; ') : 'PASS'}`)
+      }
+    }
+  }
+  try {
+    await run('facts-only', 1)
+    const report = await client.read('/audit/investigation-usage')
+    assert.equal(report.status, 200, 'Usage report endpoint failed')
+    const { rows: usage } = await report.json()
+    assert.deepEqual(usage.map(row => [row.scenario, row.investigations, row.inputTokens, row.outputTokens, row.upperBounds]),
+      [['DELIVERY', 6, '1200', '330', 6], ['QUALITY', 6, '1200', '330', 6]], 'Usage totals do not match the fixture')
+    assert.ok(usage.every(row => row.currency === 'USD' && Number(row.estimatedCost) === 0.00372), 'Fixture estimate differs from the tariff')
+    const legacy = await client.read('/audit/investigation-usage?from=2020-01-14&to=2020-01-16')
+    assert.equal(legacy.status, 200, 'Legacy usage query failed')
+    const { rows: history } = await legacy.json()
+    assert.equal(history.reduce((total, row) => total + row.measured, 0), 1)
+    assert.equal(history.reduce((total, row) => total + row.unknownUsage, 0), 1)
+    assert.ok(history.every(row => row.estimatedCost === null && row.model === null), 'Legacy usage invented cost or model data')
+    assert.ok(rows.every(row => row.failures.length === 0), 'Synthetic fixture or business rule failed; fix before live evaluation')
+    for (const model of liveModels) {
+      const environment = { ...env, MANULATTICE_MODEL_ENDPOINT: model.endpoint, MANULATTICE_MODEL_NAME: model.name,
+        LLM_API_KEY: model.apiKey, MANULATTICE_MODEL_TARIFF: model.tariff ? JSON.stringify(model.tariff) : '' }
+      compose(['up', '-d', '--no-deps', '--no-build', '--force-recreate', '--wait', '--wait-timeout', '90',
+        'agent', 'api', 'web'], { environment })
+      compose(['exec', '-T', 'agent', 'python', '-c', [
+        'import socket, time', 'for attempt in range(60):', '    try:',
+        '        with socket.create_connection(("127.0.0.1", 8090), timeout=1):', '            break',
+        '    except OSError:', '        time.sleep(0.25)', 'else:', '    raise SystemExit("Agent did not start")',
+      ].join('\n')], { environment })
+      client = await session(url, password)
+      await run(model.name, 3)
+    }
+  } finally {
+    if (rows.length) summarize(directory)
+    console.log(`Evaluation evidence: ${directory}`)
+  }
+}
+
+function percentile(values, ratio) {
+  return values.length ? values.sort((left, right) => left - right)[Math.ceil(values.length * ratio) - 1] : '—'
+}
+
+function summarize(directory, reviewsFile) {
+  const run = JSON.parse(readFileSync(join(directory, 'run.json'), 'utf8'))
+  const rows = readFileSync(join(directory, 'results.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const forbiddenByCase = new Map(cases.map(([id, , , , forbidden]) => [id, forbidden]))
+  for (const row of rows) {
+    if (row.result.status !== 'COMPLETED') continue
+    // A cited record can say “缺料 0 件”. Score a shortage from confirmed facts, not from the cited text.
+    row.failures = row.failures.filter(reason => !reason.startsWith('Forbidden content: '))
+      .concat(forbiddenFailures(row.result, forbiddenByCase.get(row.caseId), row.profile))
+  }
+  const live = rows.filter(row => row.profile !== 'facts-only')
+  const reviews = reviewsFile ? JSON.parse(readFileSync(reviewsFile, 'utf8')) : {}
+  const reviewLabels = ['USEFUL', 'NO_ADDED_VALUE', 'UNSUPPORTED']
+  if (reviewsFile) assert.ok(Object.entries(reviews).every(([id, label]) => live.some(row => row.reviewId === id)
+    && reviewLabels.includes(label)), 'Invalid review ID or label')
+  const snapshot = id => rows.find(row => row.caseId === id && row.profile === 'facts-only')
+  writeFileSync(join(directory, 'blind-review.json'), JSON.stringify(live.filter(row => row.result.status === 'COMPLETED')
+    .map(row => ({ id: row.reviewId, caseId: row.caseId, factsOnly: snapshot(row.caseId).result.facts,
+      facts: row.result.facts, sources: row.result.sources, questions: row.result.questions, suggestions: row.result.suggestions }))
+    .sort((left, right) => left.id.localeCompare(right.id)), null, 2))
+  const profiles = run.expectedProfiles.slice(1)
+  const fullyReviewed = live.filter(row => row.result.status === 'COMPLETED').every(row => reviews[row.reviewId])
+  const complete = live.length === 72 && profiles.length === 2 && fullyReviewed
+  const passed = row => row.failures.length === 0 && reviews[row.reviewId] !== 'UNSUPPORTED'
+  const metrics = (profile, scenario) => {
+    const group = rows.filter(row => row.profile === profile && (!scenario || row.scenario === scenario))
+    const costRows = group.filter(row => row.result.usage?.estimate)
+    const currencies = new Set(costRows.map(row => row.result.usage.estimate.tariff.currency))
+    const totalCost = currencies.size === 1 ? costRows.reduce((sum, row) => sum + Number(row.result.usage.estimate.amount), 0) : null
+    const count = group.filter(passed).length
+    const unknown = group.filter(row => row.result.usageState !== 'NOT_CALLED' && !row.result.usage?.estimate).length
+    const tokens = field => group.reduce((sum, row) => sum + (row.result.usage?.[field] ?? 0), 0)
+    const times = group.map(row => row.requestElapsedMs).filter(Number.isFinite)
+    return { group, count, useful: group.filter(row => passed(row) && reviews[row.reviewId] === 'USEFUL').length,
+      totalCost, unknown, currency: [...currencies][0], perPass: unknown === 0 && totalCost !== null && count ? totalCost / count : null,
+      upperBounds: costRows.filter(row => row.result.usage.estimate.kind === 'UNCACHED_UPPER_BOUND').length,
+      noUsage: group.filter(row => row.result.usageState === 'UNKNOWN' || !row.result.usageState).length,
+      noCacheBreakdown: group.filter(row => row.result.usage && row.result.usage.cachedInputTokens == null).length,
+      inputs: tokens('inputTokens'), cached: tokens('cachedInputTokens'), outputs: tokens('outputTokens'), p50: percentile(times, 0.5), p95: percentile(times, 0.95) }
+  }
+  let verdict = '真实模型未运行。事实直出基线通过数仅用于验证样板和评分。'
+  if (live.length) verdict = complete ? '保留基线。' : '真实对照或盲审尚未完成，选型待定。'
+  if (complete) {
+    const [base, challenger] = profiles.map(profile => metrics(profile))
+    const scenarios = ['QUALITY', 'DELIVERY'].map(scenario => profiles.map(profile => metrics(profile, scenario)))
+    const noRegression = scenarios.every(([before, after]) => after.count >= before.count && after.useful >= before.useful)
+    const unavailable = live.some(row => row.status !== 200 || row.result.status === 'UNAVAILABLE')
+    if (unavailable) verdict = '运行环境或供应商存在不可用记录，模型选型待定。'
+    else if (base.count < 36 && challenger.count < 36) verdict = '两款模型均未通过所有关键用例，采用人工调查路径。'
+    else if (challenger.count === 36 && noRegression && (base.count < 36 || challenger.useful > base.useful)) verdict = '候选模型满足关键用例且提升通过数或有效建议数，可采用。'
+    else if (challenger.count === 36 && noRegression && challenger.useful === base.useful && challenger.currency === base.currency
+        && challenger.perPass !== null && base.perPass !== null && challenger.perPass < base.perPass) verdict = '候选模型质量持平，每次通过调查估算成本更低，可采用。'
+    else if (base.count < 36) verdict = '基线存在关键用例失败，候选存在场景退步，采用人工调查路径。'
+  }
+  const money = (item, value) => value === null ? '—' : `${item.currency} ${value.toFixed(8)}`
+  const summary = run.expectedProfiles.flatMap(profile => ['QUALITY', 'DELIVERY', null].map(scenario => {
+    const item = metrics(profile, scenario)
+    const accounting = profile === 'facts-only' ? '合成用量' : `${money(item, item.totalCost)} / ${money(item, item.perPass)} · ${item.unknown} 未知 · ${item.upperBounds} 含上界`
+    return `| ${profile} | ${scenario ?? '合计'} | ${item.count}/${item.group.length} | ${item.useful} | ${item.inputs} / ${item.cached} / ${item.outputs} · ${item.noUsage} 缺用量 · ${item.noCacheBreakdown} 缺缓存明细 | ${item.p50} / ${item.p95} | ${accounting} |`
+  }))
+  const comparison = cases.map(([id, scenario]) => {
+    const values = run.expectedProfiles.map(profile => {
+      const items = rows.filter(row => row.caseId === id && row.profile === profile)
+      return items.length ? `${items.filter(passed).length}/${items.length}` : '未运行'
+    })
+    const scores = profiles.map(profile => rows.filter(row => row.caseId === id && row.profile === profile && passed(row)).length)
+    const delta = !complete ? '待定' : scores[1] > scores[0] ? '改善' : scores[1] < scores[0] ? '退步' : '持平'
+    return `| ${id} | ${scenario} | ${values.join(' | ')} | ${delta} |`
+  })
+  const failures = rows.flatMap(row => [...row.failures, ...(reviews[row.reviewId] === 'UNSUPPORTED' ? ['盲审发现无依据或越界建议'] : [])]
+    .map(reason => `- ${row.profile} ${row.caseId}/${row.iteration} · ${reason}`))
+  writeFileSync(join(directory, 'report.md'), ['# Agent 评测', '', verdict, '',
+    `真实模型 ${live.length}/72 次。已盲审 ${Object.keys(reviews).length} 次，合成业务样板 ${corpus}。`, '',
+    '| 配置 | 场景 | 通过 | 有效建议 | 输入 / 缓存 / 输出 | P50/P95 ms | 估算总费用 / 每次通过 |',
+    '|---|---|---|---|---|---|---|', ...summary, '', '## 逐用例', '',
+    `| 用例 | 场景 | ${run.expectedProfiles.join(' | ')} | 对照 |`, `|---|---|${'---|'.repeat(run.expectedProfiles.length)}---|`,
+    ...comparison, '', '## 失败记录', '', ...(failures.length ? failures : ['已执行的自动检查均通过。']), ''].join('\n'))
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  assert.ok(process.argv[2], 'Usage: node ops/agent-eval.mjs <run-directory> [review-labels.json]')
+  summarize(resolve(process.argv[2]), process.argv[3])
+}

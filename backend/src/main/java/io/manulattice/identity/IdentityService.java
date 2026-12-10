@@ -3,6 +3,8 @@ package io.manulattice.identity;
 import static io.manulattice.identity.IdentityTypes.*;
 
 import io.manulattice.http.ApiException;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -49,6 +51,19 @@ class IdentityService {
         requireAccount(principal, false);
         requireAdmin(principal, factoryId);
         return repository.auditEvents(factoryId, offset, size);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public InvestigationUsageReport investigationUsage(UUID principal, UUID factoryId, LocalDate from, LocalDate to) {
+        requireAccount(principal, false);
+        var zone=ZoneId.of(requireAdmin(principal, factoryId).factory().timeZone());
+        var end=to==null?LocalDate.now(zone):to;
+        var start=from==null?end.minusDays(6):from;
+        if(start.isAfter(end)||end.isAfter(start.plusDays(90))) {
+            throw ApiException.invalid("请选择有效的日期范围，最多 91 天。");
+        }
+        return new InvestigationUsageReport(start,end,repository.investigationUsage(factoryId,zone.getId(),
+                start.atStartOfDay(zone).toOffsetDateTime(),end.plusDays(1).atStartOfDay(zone).toOffsetDateTime()));
     }
 
     @Transactional
@@ -139,10 +154,12 @@ class IdentityService {
         return repository.factoryAccess(factoryId, principal).orElseThrow(ApiException::notFound);
     }
 
-    private void requireAdmin(UUID principal, UUID factoryId) {
-        if (!access(principal, factoryId).roles().contains(Role.IDENTITY_ADMIN)) {
+    private FactoryAccess requireAdmin(UUID principal, UUID factoryId) {
+        var factory=access(principal,factoryId);
+        if (!factory.roles().contains(Role.IDENTITY_ADMIN)) {
             throw ApiException.forbidden();
         }
+        return factory;
     }
 
     private void lockAccounts(UUID actor, UUID target, boolean enrollment) {

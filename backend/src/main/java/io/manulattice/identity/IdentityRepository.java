@@ -4,6 +4,7 @@ import static io.manulattice.identity.IdentityTypes.*;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.EnumSet;
 import java.util.List;
@@ -181,6 +182,37 @@ class IdentityRepository {
         if (roles.stream().anyMatch(Set.of(Role.PLANNER,Role.WAREHOUSE,Role.OPERATOR,
                 Role.QUALITY_INSPECTOR,Role.QUALITY_APPROVER,Role.INVESTIGATOR)::contains)) actions.add("TRACE");
         return new FactoryAccess(factory, roles, actions);
+    }
+
+    List<InvestigationUsageRow> investigationUsage(UUID factoryId, String zone, OffsetDateTime start, OffsetDateTime end) {
+        return jdbc.query("""
+                WITH runs AS (
+                    SELECT (occurred_at AT TIME ZONE ?)::date AS day, summary->>'scenario' AS scenario,
+                           summary->>'model' AS model, summary#>>'{usage,estimate,tariff,currency}' AS currency,
+                           (summary#>>'{usage,inputTokens}')::numeric AS input,
+                           (summary#>>'{usage,cachedInputTokens}')::numeric AS cached,
+                           (summary#>>'{usage,outputTokens}')::numeric AS output,
+                           (summary#>>'{usage,estimate,amount}')::numeric AS cost,
+                           summary#>>'{usage,estimate,kind}' AS estimate_kind, summary->>'usageState' AS usage_state
+                    FROM audit_event WHERE factory_id=? AND action='INVESTIGATION_REVIEWED'
+                        AND occurred_at>=? AND occurred_at<?
+                ), classified AS (
+                    SELECT *, COALESCE(usage_state, CASE WHEN input>0 OR output>0 THEN 'MEASURED' ELSE 'UNKNOWN' END) AS state
+                    FROM runs
+                )
+                SELECT day, scenario, model, currency, count(*) AS investigations,
+                       count(*) FILTER (WHERE state='MEASURED') AS measured,
+                       count(*) FILTER (WHERE state='NOT_CALLED') AS not_called,
+                       count(*) FILTER (WHERE state='UNKNOWN') AS unknown_usage,
+                       sum(input) FILTER (WHERE state='MEASURED') AS input, sum(cached) AS cached,
+                       sum(output) FILTER (WHERE state='MEASURED') AS output, sum(cost) AS cost,
+                       count(*) FILTER (WHERE estimate_kind='UNCACHED_UPPER_BOUND') AS upper_bounds,
+                       count(*) FILTER (WHERE cost IS NULL AND state<>'NOT_CALLED') AS unknown_cost
+                FROM classified GROUP BY day, scenario, model, currency ORDER BY day DESC, scenario, model, currency
+                """, (row,index)->new InvestigationUsageRow(row.getObject("day", LocalDate.class),row.getString("scenario"),
+                row.getString("model"),row.getString("currency"),row.getLong("investigations"),row.getLong("measured"),
+                row.getLong("not_called"),row.getLong("unknown_usage"),row.getString("input"),row.getString("cached"),
+                row.getString("output"),row.getString("cost"),row.getLong("upper_bounds"),row.getLong("unknown_cost")),zone,factoryId,start,end);
     }
 
     private static Set<Role> roles(ResultSet row) throws SQLException {

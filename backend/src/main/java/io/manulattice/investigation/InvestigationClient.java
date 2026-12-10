@@ -25,17 +25,19 @@ class InvestigationClient {
     private final boolean enabled;
     private final URI endpoint;
     private final String token;
+    private final String model;
     private final ObjectMapper json;
     private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
     private final ThreadPoolExecutor executor=new ThreadPoolExecutor(2,2,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(2),
             Thread.ofPlatform().daemon().name("investigation-",0).factory());
 
     InvestigationClient(@Value("${agent.enabled:false}") boolean enabled,@Value("${agent.endpoint:}") String endpoint,
-                        @Value("${agent.token:}") String token,ObjectMapper json) {
+                        @Value("${agent.token:}") String token,@Value("${agent.model:}") String model,ObjectMapper json) {
         this.enabled=enabled;
         this.json=json;
         this.endpoint=enabled?URI.create(endpoint):null;
         this.token=token.strip();
+        this.model=model.isBlank()?null:model;
         if(enabled&&(this.endpoint.getHost()==null||!java.util.Set.of("http","https").contains(this.endpoint.getScheme())
                 ||this.endpoint.getUserInfo()!=null||this.token.length()<24)) {
             throw new IllegalArgumentException("Agent requires a configured internal HTTP endpoint and token");
@@ -85,7 +87,7 @@ class InvestigationClient {
         }
     }
 
-    private static Reply failure(String status) { return new Reply(status,null,null); }
+    private Reply failure(String status) { return new Reply(status,null,null,model); }
 
     @PreDestroy
     void stop() {

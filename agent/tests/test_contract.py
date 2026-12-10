@@ -25,6 +25,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         module.app.state.token = TOKEN
         module.app.state.endpoint = "https://model.fixture/v1/chat/completions"
         module.app.state.model = "fixture-model"
+        module.app.state.tariff = None
         module.app.state.client = self.upstream
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=module.app), base_url="http://agent")
         self.headers = {"Authorization": f"Bearer {TOKEN}"}
@@ -40,7 +41,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
     async def normal(self, request):
         return httpx.Response(200, json={
             "choices": [{"finish_reason": "stop", "message": {"content": json.dumps({
-                "factIds": ["delivery-state"], "questions": [], "suggestions": [{
+                "questions": [], "suggestions": [{
                     "text": "核对待发数量",
                     "referenceIds": ["E1"],
                 }],
@@ -52,7 +53,9 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post("/investigate", headers=self.headers, json=self.input)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "COMPLETED")
-        self.assertEqual(response.json()["usage"], {"inputTokens": 10, "outputTokens": 100_001})
+        self.assertEqual(response.json()["usage"], {"inputTokens": 10, "outputTokens": 100_001,
+                                                    "cachedInputTokens": None})
+        self.assertEqual(response.json()["decision"]["factIds"], ["delivery-state"])
         self.assertEqual(response.json()["decision"]["suggestions"][0]["references"],
                          [{"sourceId": "source", "excerpt": USER_FACT}])
         self.assertEqual(len(self.calls), 1)
@@ -63,8 +66,12 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("max_completion_tokens", request)
         self.assertFalse(request["store"])
         supplied = json.loads(request["messages"][1]["content"])
-        self.assertEqual(supplied.pop("references")["E1"], {"sourceId": "source", "excerpt": USER_FACT})
-        self.assertEqual(supplied, self.input)
+        self.assertEqual(supplied, {
+            "scenario": "DELIVERY", "truncated": False,
+            "facts": [{"text": USER_FACT, "referenceIds": ["E1"]}],
+            "references": {"E1": USER_FACT, "E2": self.input["evidence"][1]["excerpt"]},
+        })
+        self.assertNotIn("factIds", request["response_format"]["json_schema"]["schema"]["properties"])
         self.assertTrue(request["response_format"]["json_schema"]["strict"])
 
     async def test_invalid_envelopes_do_not_reach_the_model(self):
@@ -78,6 +85,21 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post("/investigate", headers=self.headers,
                                                   json={**self.input, "facts": []})).json()["status"], "INSUFFICIENT_EVIDENCE")
         self.assertEqual(len(self.calls), 0)
+
+    async def test_partial_shipments_stay_in_the_verified_result_without_entering_guidance(self):
+        source = {"sourceId": "source", "version": "1", "excerpt": "批次 FQ-1 状态为隔离。"}
+        shipment = {"sourceId": "shipment-a", "version": "1", "excerpt": "发货 SH-10 只有部分明细。"}
+        package = {"scenario": "QUALITY", "truncated": True, "evidence": [source, shipment], "facts": [
+            {"id": "lot-status", "text": source["excerpt"], "sourceIds": ["source"]},
+            {"id": "impact-incomplete", "text": "当前证据不足以给出完整影响数量。", "sourceIds": ["source"]},
+            {"id": "shipment-a", "text": shipment["excerpt"], "sourceIds": ["shipment-a"]},
+        ]}
+        response = await self.client.post("/investigate", headers=self.headers, json=package)
+        self.assertEqual(response.json()["status"], "COMPLETED")
+        self.assertEqual(response.json()["decision"]["factIds"], ["lot-status", "impact-incomplete", "shipment-a"])
+        request = json.loads(self.calls[0].content)
+        self.assertNotIn("SH-10", request["messages"][1]["content"])
+        self.assertIn("完整影响范围缺失", request["messages"][0]["content"])
 
     async def test_timeout_is_terminal_without_retry(self):
         async def delayed(_request):
@@ -98,3 +120,56 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post("/investigate", headers=self.headers, json=self.input)
         self.assertEqual(response.json()["status"], "INVALID_MODEL")
         self.assertEqual(len(self.calls), 1)
+
+    async def test_unknown_evidence_alias_is_rejected(self):
+        async def fabricated_reference(request):
+            body = (await self.normal(request)).json()
+            body["choices"][0]["message"]["content"] = json.dumps({
+                "questions": [], "suggestions": [{"text": "核对待发数量", "referenceIds": ["E99"]}],
+            })
+            return httpx.Response(200, json=body)
+
+        self.response = fabricated_reference
+        result = (await self.client.post("/investigate", headers=self.headers, json=self.input)).json()
+        self.assertEqual(result["status"], "INVALID_MODEL")
+        self.assertEqual(result["usage"]["inputTokens"], 10)
+
+    async def test_cached_cost_and_uncached_upper_bound(self):
+        module.app.state.tariff = module.Tariff.model_validate_json('''{
+            "model":"fixture-model","currency":"USD","source":"synthetic","asOf":"2026-12-10",
+            "input":"2","cachedInput":"0.5","output":"4"
+        }''')
+        async def with_cache(request):
+            body = (await self.normal(request)).json()
+            body["usage"]["prompt_tokens_details"] = {"cached_tokens": 4}
+            return httpx.Response(200, json=body)
+
+        self.response = with_cache
+        result = (await self.client.post("/investigate", headers=self.headers, json=self.input)).json()
+        self.assertEqual(result["usage"]["cachedInputTokens"], 4)
+        self.assertEqual(result["usage"]["estimate"]["amount"], "0.400018")
+        self.assertEqual(result["usage"]["estimate"]["kind"], "ESTIMATED")
+        self.response = self.normal
+        result = (await self.client.post("/investigate", headers=self.headers, json=self.input)).json()
+        self.assertEqual(result["usage"]["estimate"]["amount"], "0.400024")
+        self.assertEqual(result["usage"]["estimate"]["kind"], "UNCACHED_UPPER_BOUND")
+
+    async def test_missing_usage_is_distinct_from_zero_and_failed_responses_keep_usage(self):
+        async def missing_usage(request):
+            body = (await self.normal(request)).json()
+            del body["usage"]
+            return httpx.Response(200, json=body)
+
+        self.response = missing_usage
+        result = (await self.client.post("/investigate", headers=self.headers, json=self.input)).json()
+        self.assertEqual((result["status"], result["usage"]), ("COMPLETED", None))
+
+        async def missing_choice(request):
+            body = (await self.normal(request)).json()
+            body["choices"] = []
+            return httpx.Response(200, json=body)
+
+        self.response = missing_choice
+        result = (await self.client.post("/investigate", headers=self.headers, json=self.input)).json()
+        self.assertEqual(result["status"], "INVALID_MODEL")
+        self.assertEqual(result["usage"]["outputTokens"], 100_001)

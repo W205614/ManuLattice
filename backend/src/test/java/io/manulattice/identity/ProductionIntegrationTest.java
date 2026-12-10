@@ -124,7 +124,17 @@ class ProductionIntegrationTest {
         assertThat(details(sales,"/sales-orders/"+order).get("state").asString()).isEqualTo("PARTIAL");
         var explanation=investigate(planner,"DELIVERY",line);
         assertThat(explanation.get("status").asString()).isEqualTo("COMPLETED");
+        assertThat(explanation.get("usageState").asString()).isEqualTo("MEASURED");
         assertThat(explanation.get("facts").findValuesAsString("text").toString()).contains("已发 60","待发 40","缺料 40","尚未超过承诺日");
+        model.response=input->Map.of("status","COMPLETED","decision",Map.of("factIds",List.of("delivery-state"),
+                "questions",List.of(),"suggestions",List.of()),"usage",Map.of("inputTokens",123,"outputTokens",42));
+        try {
+            var omitted=investigate(planner,"DELIVERY",line);
+            assertThat(omitted.get("status").asString()).isEqualTo("INVALID_MODEL");
+            assertThat(omitted.get("usageState").asString()).isEqualTo("MEASURED");
+        } finally {
+            model.response=ModelFixture::complete;
+        }
 
         var cutB=step(second,0);
         book(cutB,firstDevice,OffsetDateTime.now(ZoneOffset.UTC).minusSeconds(1),40);
@@ -222,7 +232,10 @@ class ProductionIntegrationTest {
         }
         model.response=input->Map.of("status","TIMEOUT");
         try {
-            assertThat(investigate(inspector,"QUALITY",id(held)).get("status").asString()).isEqualTo("TIMEOUT");
+            var timedOut=investigate(inspector,"QUALITY",id(held));
+            assertThat(timedOut.get("status").asString()).isEqualTo("TIMEOUT");
+            assertThat(timedOut.get("usageState").asString()).isEqualTo("UNKNOWN");
+            assertThat(timedOut.get("usage").isNull()).isTrue();
         } finally {
             model.response=ModelFixture::complete;
         }

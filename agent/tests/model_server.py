@@ -7,14 +7,15 @@ class Fixture(BaseHTTPRequestHandler):
         if self.path != "/v1/chat/completions":
             self.send_error(404)
             return
-        call = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        package = json.loads(call["messages"][1]["content"])
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        package = json.loads(request["messages"][1]["content"])
+        zero_shortage = next((alias for alias, excerpt in package["references"].items() if "缺料 0 件" in excerpt), None)
+        suggestion = {"text": "打开业务记录核对当前状态", "referenceIds": ["E1"]}
+        if zero_shortage:
+            suggestion = {"text": "核对现有库存能否继续覆盖排产需求", "referenceIds": [zero_shortage]}
         decision = {
-            "factIds": [item["id"] for item in package["facts"]],
             "questions": [],
-            "suggestions": [
-                {"text": "打开业务记录核对当前状态", "referenceIds": ["E1"]}
-            ],
+            "suggestions": [suggestion],
         }
         body = json.dumps({
             "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(decision, ensure_ascii=False)}}],

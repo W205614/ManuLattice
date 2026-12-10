@@ -219,7 +219,8 @@ class InvestigationEvidence {
                 String text="%s 第 %s 道工序，%s。".formatted(execution.get("number"),booking.get("position"),bookingText);
                 var source=bundle.add(step,booking.get("version"),text,executionPath);
                 if(downtime!=null) {
-                    String detail="%s 设备 %s 的预约或在制受停机影响。".formatted(execution.get("number"),booking.get("code"));
+                    String kind="ACTUAL".equals(booking.get("kind"))?"实际停机":"计划停机";
+                    String detail="%s 设备 %s 的预约或在制受%s影响。".formatted(execution.get("number"),booking.get("code"),kind);
                     var stop=bundle.add(downtime,booking.get("downtime_version"),detail,"/maintenance/downtime/"+downtime+"/impact");
                     bundle.fact("downtime-"+step+"-"+downtime,detail,source,stop);
                 }

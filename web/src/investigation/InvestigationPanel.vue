@@ -18,7 +18,8 @@ interface Source { sourceId: string; version: string; excerpt: string; path: str
 interface Note { text: string; references: { sourceId: string; excerpt: string }[] }
 interface Result { investigationId: string; scenario: Scenario; status: Status; capturedAt: string; truncated: boolean;
   facts: { id: string; text: string; sourceIds: string[] }[]; questions: Note[]; suggestions: Note[]; sources: Source[];
-  usage: { inputTokens: number; outputTokens: number } }
+  usage: { inputTokens: number; cachedInputTokens: number | null; outputTokens: number } | null
+  model: string | null; elapsedMs: number; usageState: 'MEASURED' | 'NOT_CALLED' | 'UNKNOWN' }
 const messages: Partial<Record<Status, string>> = {
   STALE: '调查期间证据发生变化，请刷新业务记录后重新调查。',
   UNAVAILABLE: '调查服务当前不可用。仍可在工作台查阅记录和办理业务。',

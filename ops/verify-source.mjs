@@ -1,13 +1,26 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseEnv } from 'node:util'
 import assert from 'node:assert/strict'
+import { evaluateInvestigations, evaluationModels } from './agent-eval.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
+const flags = process.argv.slice(2)
+const imagesMode = flags.includes('--images')
+const evaluation = flags.includes('--agent-eval')
+const requestedAgent = flags.find(flag => flag === '--agent-stub' || flag === '--agent-model')
+assert.equal(flags.length, Number(imagesMode) + Number(evaluation) + Number(Boolean(requestedAgent)), 'Unknown source verification mode')
+const dotenv = join(root, '.env')
+const localEnv = requestedAgent === '--agent-model' && existsSync(dotenv) ? parseEnv(readFileSync(dotenv, 'utf8')) : {}
+const { LLM_API_KEY: modelKey, MANULATTICE_AGENT_TOKEN: _dailyToken, ...baseEnv } = { ...localEnv, ...process.env }
+const liveModels = evaluation && requestedAgent === '--agent-model' ? evaluationModels(baseEnv, modelKey) : []
+const agentMode = evaluation ? '--agent-stub' : requestedAgent
+
 const project = 'manulattice-source-' + randomUUID().slice(0, 8)
 const port = await new Promise((resolve, reject) => {
   const server = createServer().once('error', reject).listen(0, '127.0.0.1', () => {
@@ -31,12 +44,8 @@ for (const [name, value] of Object.entries(values)) {
     { mode: 0o444 })
 }
 
-const flags = process.argv.slice(2)
-const imagesMode = flags.includes('--images')
-const agentMode = flags.find(flag => flag === '--agent-stub' || flag === '--agent-model')
-assert.equal(flags.length, Number(imagesMode) + Number(Boolean(agentMode)), 'Unknown source verification mode')
 const env = {
-  ...process.env,
+  ...baseEnv,
   MANULATTICE_SECRET_DIR: secrets,
   MANULATTICE_PORT: String(port),
   MANULATTICE_COOKIE_SECURE: 'false',
@@ -47,24 +56,22 @@ assert.ok(env.MANULATTICE_API_IMAGE && env.MANULATTICE_WEB_IMAGE, 'Set API and W
 const composeArgs = ['compose', '--project-name', project, '-f', 'compose.yaml', '-f',
   imagesMode ? 'compose.images.yaml' : 'compose.source.yaml']
 if (agentMode) {
-  const token = join(secrets, 'agent-token')
-  writeFileSync(token, randomBytes(32).toString('base64url'), { mode: 0o444 })
-  env.MANULATTICE_AGENT_TOKEN_FILE = token
+  env.MANULATTICE_AGENT_TOKEN = randomBytes(32).toString('base64url')
   env.MANULATTICE_AGENT_IMAGE = imagesMode ? process.env.MANULATTICE_AGENT_IMAGE : `manulattice-agent:${project}`
   assert.ok(env.MANULATTICE_AGENT_IMAGE, 'Set the Agent candidate reference for --images')
   composeArgs.push('-f', 'compose.agent.yaml')
   if (!imagesMode) composeArgs.push('-f', 'compose.agent.source.yaml')
   if (agentMode === '--agent-stub') {
-    const key = join(secrets, 'model-key')
-    writeFileSync(key, 'isolated-synthetic-provider-token', { mode: 0o444 })
-    env.MANULATTICE_MODEL_KEY_FILE = key
+    env.LLM_API_KEY = 'isolated-synthetic-provider-token'
     env.MANULATTICE_MODEL_ENDPOINT = 'http://model-fixture:8001/v1/chat/completions'
     env.MANULATTICE_MODEL_NAME = 'synthetic-model'
+    env.MANULATTICE_MODEL_TARIFF = JSON.stringify({ model: 'synthetic-model', currency: 'USD',
+      source: 'Synthetic fixture', asOf: '2026-12-10', input: '2', cachedInput: '0.5', output: '4' })
     composeArgs.push('-f', 'ops/compose.agent.fixture.yaml')
   } else {
-    assert.ok(env.MANULATTICE_MODEL_ENDPOINT && env.MANULATTICE_MODEL_NAME &&
-      env.MANULATTICE_MODEL_KEY_FILE && statSync(env.MANULATTICE_MODEL_KEY_FILE).isFile(),
-    'Configure the model endpoint, model name and approved key file for real acceptance')
+    assert.ok(env.MANULATTICE_MODEL_ENDPOINT && env.MANULATTICE_MODEL_NAME && modelKey?.trim(),
+      'Configure MANULATTICE_MODEL_ENDPOINT, MANULATTICE_MODEL_NAME and LLM_API_KEY in .env for real acceptance')
+    env.LLM_API_KEY = modelKey
   }
 }
 
@@ -72,9 +79,9 @@ if (process.env.MANULATTICE_VERIFY_COMPOSE_OVERRIDE) {
   composeArgs.push('-f', process.env.MANULATTICE_VERIFY_COMPOSE_OVERRIDE)
 }
 
-function docker(args, { capture = false, environment = env, expectedFailure = false } = {}) {
+function docker(args, { capture = false, environment = env, expectedFailure = false, input } = {}) {
   const result = spawnSync('docker', args, {
-    cwd: root, env: environment, encoding: 'utf8', stdio: capture ? 'pipe' : 'inherit',
+    cwd: root, env: environment, encoding: 'utf8', input, stdio: capture ? 'pipe' : 'inherit',
   })
   if (result.error) throw result.error
   if (expectedFailure) {
@@ -137,17 +144,25 @@ try {
   assert.match(compose([...init, 'bootstrap', 'bootstrap', 'east', '更名东厂', 'Asia/Shanghai', 'east-admin'],
     { capture: true, expectedFailure: true }), /different initialization parameters/)
 
-  const results = join(root, '.local', 'ops', project, 'browser')
-  const browser = spawnSync(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--output', results], {
-    cwd: join(root, 'web'), stdio: 'inherit', env: {
-      ...process.env,
-      MANULATTICE_E2E_URL: url,
-      MANULATTICE_E2E_ADMIN_PASSWORD: values['bootstrap-password'],
-      MANULATTICE_E2E_AGENT: agentMode === '--agent-model' ? 'real' : agentMode === '--agent-stub' ? 'stub' : '',
-    },
-  })
-  if (browser.error) throw browser.error
-  assert.equal(browser.status, 0, 'Browser acceptance failed')
+  if (evaluation) {
+    const fixture = readFileSync(join(root, 'ops', 'agent-eval-fixture.sql'), 'utf8')
+    compose(['exec', '-T', 'db', 'psql', '-X', '-U', 'manulattice_ops', '-d', 'manulattice', '-v', 'ON_ERROR_STOP=1', '-f', '-'],
+      { capture: true, input: fixture })
+    await evaluateInvestigations({ root, url, project, compose, docker, liveModels, env,
+      password: values['bootstrap-password'] })
+  } else {
+    const results = join(root, '.local', 'ops', project, 'browser')
+    const browser = spawnSync(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--output', results], {
+      cwd: join(root, 'web'), stdio: 'inherit', env: {
+        ...baseEnv,
+        MANULATTICE_E2E_URL: url,
+        MANULATTICE_E2E_ADMIN_PASSWORD: values['bootstrap-password'],
+        MANULATTICE_E2E_AGENT: agentMode === '--agent-model' ? 'real' : agentMode === '--agent-stub' ? 'stub' : '',
+      },
+    })
+    if (browser.error) throw browser.error
+    assert.equal(browser.status, 0, 'Browser acceptance failed')
+  }
 
   compose(['up', '-d', '--no-deps', '--force-recreate', '--wait', '--wait-timeout', '90', 'db'])
   compose(['up', '-d', '--wait', '--wait-timeout', '90'])
@@ -155,7 +170,7 @@ try {
     '-Atqc', 'SELECT count(*) FROM app.installation'], { capture: true }).trim(), '3')
   const current = await fetch(url + '/api/v1/session/csrf', { signal: AbortSignal.timeout(5000) })
   assert.equal(current.status, 200)
-  console.log(`${imagesMode ? 'Image' : 'Source'} installation, cold-start and browser acceptance passed.`)
+  console.log(`${imagesMode ? 'Image' : 'Source'} installation, cold-start and ${evaluation ? 'Agent evaluation' : 'browser acceptance'} passed.`)
 } finally {
   if (stackStarted) compose(['stop'])
   console.log(`Verification project retained in stopped state if created: ${project}`)
