@@ -4,7 +4,7 @@ ManuLattice 面向多工厂离散制造。采购、仓库、车间和质量岗�
 
 工作台还涵盖采购审批、供应商整改、返工、设备维护和运营报表。车间可查看待过程检验的工序，质检岗可从待办打开过程检验或成品终检单，仓库可查看已有放行成品的待发订单。
 
-- **体验已发布版本**使用 [v0.3.0 预构建镜像](#运行-v030)。
+- **体验已发布版本**使用 [v0.3.1 预构建镜像](#运行-v031)。
 - **从源码启动**可[构建同一发布版本](#源码启动)，日常开发可改用 `main`。
 - **验证调查助手**可查看 [v0.3.0 真实模型验收](#发布验收)和[双模型评测](#agent-业务评测)。
 
@@ -46,7 +46,7 @@ ManuLattice 面向多工厂离散制造。采购、仓库、车间和质量岗�
 
 </details>
 
-## 运行 v0.3.0
+## 运行 v0.3.1
 
 ### 前置条件
 
@@ -54,19 +54,19 @@ ManuLattice 面向多工厂离散制造。采购、仓库、车间和质量岗�
 
 ### 配置
 
-发行标签固定源码和部署文件。三个应用镜像公开可拉取。需要按摘要部署时，可从发布页复制完整引用，替换下文对应的版本标签。[v0.3.0 Release](https://github.com/W205614/ManuLattice/releases/tag/v0.3.0)
+发行标签固定源码和部署文件。三个应用镜像公开可拉取。需要按摘要部署时，可从发布页复制完整引用，替换下文对应的版本标签。[v0.3.1 Release](https://github.com/W205614/ManuLattice/releases/tag/v0.3.1)
 
 ```sh
-git clone --branch v0.3.0 https://github.com/W205614/ManuLattice.git
+git clone --branch v0.3.1 https://github.com/W205614/ManuLattice.git
 cd ManuLattice
 ```
 
 复制 `.env.example` 为 `.env`。默认 `MANULATTICE_SECRET_DIR=../manulattice-secrets`，可按需改为 Docker 可读的宿主目录。`MANULATTICE_PORT` 默认 `8085`，被占用时可改用空闲端口。加入以下镜像引用。
 
 ```dotenv
-MANULATTICE_API_IMAGE=ghcr.io/w205614/manulattice-api:v0.3.0
-MANULATTICE_WEB_IMAGE=ghcr.io/w205614/manulattice-web:v0.3.0
-MANULATTICE_AGENT_IMAGE=ghcr.io/w205614/manulattice-agent:v0.3.0
+MANULATTICE_API_IMAGE=ghcr.io/w205614/manulattice-api:v0.3.1
+MANULATTICE_WEB_IMAGE=ghcr.io/w205614/manulattice-web:v0.3.1
+MANULATTICE_AGENT_IMAGE=ghcr.io/w205614/manulattice-agent:v0.3.1
 ```
 
 在仓库外创建一个仅安装者可访问的 `manulattice-secrets` 目录。将 PostgreSQL 运维、迁移、应用的三个独立口令分别保存为 `db-ops`、`db-migrate`、`db-app`，将初始管理员口令保存为 `bootstrap-password`。每个文件使用 UTF-8，无 BOM 和末尾换行。管理员口令至少 12 个字符且 UTF-8 编码后最多 72 字节。Linux 宿主可将父目录设为 `0700`，让容器 UID 对按服务挂载的只读文件有读取权限。Windows 下使用受限用户目录，确认 Docker Desktop 能读取挂载文件。
@@ -114,20 +114,18 @@ networks:
 
 ### 升级与回退
 
-从 v0.1.0 升级时，保留原 Compose 项目名和数据库卷。先停写并做 PostgreSQL 自定义格式备份，在独立卷验证恢复，再启动新版运行 Flyway V5。需要回退到 V4 时，将升级前的备份恢复到独立卷，再使用 v0.1.0 镜像检查业务。
+已有 Trixie 实例按[数据库迁移与回退步骤](docs/postgresql-alpine-upgrade.md)将备份恢复到新卷，再启动 v0.3.1。新配置使用 PostgreSQL 18.7 Alpine 和独立的 `<项目名>_database_alpine` 卷。切换前核对原账号、Flyway 版本和关键业务数据，并保留原 Trixie 卷与启动配置用于回退。
 
-从 v0.2.x 升级至 v0.3.0，数据库继续使用 Flyway V5。停写并备份数据库，在独立卷验证恢复后，用 v0.3.0 的 Compose 文件更新原实例。保留原 Compose 项目名、数据库卷和数据库凭据，更新应用镜像引用。已启用调查助手的实例需将旧文件中的内部令牌和模型密钥迁入本地 `.env` 的 `MANULATTICE_AGENT_TOKEN` 与 `LLM_API_KEY`。启动后用原账号核对工厂、业务数据和用量审计。需要回退时，使用升级前保存的 Compose 文件、镜像引用和配置，数据库恢复先在独立卷核验。
+从 v0.1.0 升级时，可先参考 [v0.3.0 的升级说明](https://github.com/W205614/ManuLattice/blob/8f7c6689d4e0d65362bee39e44071ec2be55b5ee/README.md#升级与回退)完成 Flyway V5 迁移。已启用调查助手的较早版本，请将内部令牌和模型密钥放在本地 `.env` 的 `MANULATTICE_AGENT_TOKEN` 和 `LLM_API_KEY`。
 
-镜像摘要绑定源码标签。发布页提供 SBOM、许可证、镜像内容标识和校验文件。[v0.3.0 Release](https://github.com/W205614/ManuLattice/releases/tag/v0.3.0)
-
-采用 PostgreSQL Alpine 的源码或后续镜像版本使用独立数据卷。已有 Trixie 实例按[数据库迁移步骤](docs/postgresql-alpine-upgrade.md)恢复后再切换。
+发布页提供 API、Web 和 Agent 的镜像摘要、SBOM、许可证和校验文件。[v0.3.1 Release](https://github.com/W205614/ManuLattice/releases/tag/v0.3.1)
 
 ## 源码启动
 
-沿用上面的前置条件，Compose 还需支持 `build.additional_contexts`。以下命令从固定版本构建 API 和 Web 镜像。开发时可把 `v0.3.0` 换成 `main`。
+沿用上面的前置条件，Compose 还需支持 `build.additional_contexts`。以下命令从固定版本构建 API 和 Web 镜像。开发时可把 `v0.3.1` 换成 `main`。
 
 ```sh
-git clone --branch v0.3.0 https://github.com/W205614/ManuLattice.git ManuLattice-source
+git clone --branch v0.3.1 https://github.com/W205614/ManuLattice.git ManuLattice-source
 cd ManuLattice-source
 ```
 
@@ -195,7 +193,7 @@ docker compose -p manulattice-source-dev -f compose.yaml -f compose.source.yaml 
 
 ## 开发检查
 
-后端使用 Java 21、Maven Wrapper、Spring Boot 4.1.3、Flyway 和 PostgreSQL 18.7。CI 使用 Node.js 24.19.0。前端使用 Vue 3 和 TypeScript，依赖由 `web/package-lock.json` 固定。
+后端使用 Java 21、Maven Wrapper、Spring Boot 4.1.3、Flyway 和 PostgreSQL 18.7 Alpine。CI 使用 Node.js 24.19.0。前端使用 Vue 3 和 TypeScript，依赖由 `web/package-lock.json` 固定。
 
 ```sh
 cd backend
