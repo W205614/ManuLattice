@@ -6,7 +6,7 @@ ManuLattice 面向多工厂离散制造。采购、仓库、车间和质量岗�
 
 - **体验已发布版本**使用 [v0.3.1 预构建镜像](#运行-v031)。
 - **从源码启动**可[构建同一发布版本](#源码启动)，日常开发可改用 `main`。
-- **验证调查助手**可查看 [v0.3.0 真实模型验收](#发布验收)和[双模型评测](#agent-业务评测)。
+- **验证调查助手**可查看 [v0.3.1 真实模型验收](#发布验收)和[双模型评测](#agent-业务评测)。
 
 ## 运行截图
 
@@ -211,6 +211,21 @@ Windows 下可用 `mvnw.cmd` 和 `npm.cmd` 执行相同检查。Maven 集成测�
 `node ops/verify-source.mjs --agent-stub` 用模型替身验证两类调查。获得模型授权并配置本地 `.env` 后，`node ops/verify-source.mjs --agent-model` 在同一套合成样板上各执行一次真实请求。要验证指定镜像，先拉取镜像，再将 `MANULATTICE_API_IMAGE`、`MANULATTICE_WEB_IMAGE` 和 `MANULATTICE_AGENT_IMAGE` 导出到当前 Shell，运行 `node ops/verify-source.mjs --images --agent-model`。
 
 ### 发布验收
+
+#### v0.3.1
+
+发布 CI 验证了三份应用镜像，并完成运行时依赖和凭据扫描。按摘要匿名拉取正式镜像后，在 Windows x64 Docker Desktop 上复跑 3 项浏览器用例，覆盖厂级权限、采购与库存、生产交付、质量追溯及保养。重建隔离 PostgreSQL 容器后，冷启动和数据读回通过。[OCI 发布 CI](https://github.com/W205614/ManuLattice/actions/runs/48715223517)
+
+质量异常和交期风险调查均使用合成证据，由 gpt-5.4-mini-2026-03-17 完成。
+
+| 正式镜像调查 | 输入 / 输出 Token | 耗时（ms） |
+| --- | ---: | ---: |
+| 交期风险 | 442 / 205 | 4481 |
+| 质量异常 | 645 / 233 | 2716 |
+
+一个 v0.3.0 实例的备份已恢复到独立 Alpine 卷，恢复前后的应用表记录逐表核对一致。原账号登录、成员管理和调查用量审计通过。已有 Trixie 实例按[数据库迁移步骤](docs/postgresql-alpine-upgrade.md)升级。
+
+#### v0.3.0 历史验收
 
 v0.3.0 的发布 CI 用模型替身运行了 3 项浏览器用例，并对同一批候选镜像完成运行时依赖和凭据扫描。正式 GHCR 镜像匿名拉取后，在 Windows x64 Docker Desktop 上用真实 `gpt-5.4-mini-2026-03-17` 复跑了这 3 项用例，覆盖工厂权限、采购收货、生产质检、分批发货、追溯召回和设备保养。重建隔离数据库容器后，冷启动和业务数据读回通过。[发布 CI](https://github.com/W205614/ManuLattice/actions/runs/48533254397)
 
