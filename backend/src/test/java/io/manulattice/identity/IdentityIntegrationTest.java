@@ -47,7 +47,8 @@ class IdentityIntegrationTest {
     private static final String APPLICATION = "application-fixture-41fca";
     private static final String ADMIN_PASSWORD = "admin-fixture-41fca";
     private static final String MEMBER_PASSWORD = "member-fixture-41fca";
-    private static final PostgreSQLContainer database = new PostgreSQLContainer("postgres:18.7-trixie")
+    private static final PostgreSQLContainer database = new PostgreSQLContainer(
+            "postgres@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58")
             .withDatabaseName("manulattice").withUsername("manulattice_ops").withPassword(OPS);
     private static final JsonMapper json = JsonMapper.builder().build();
     private static ServletWebServerApplicationContext app;

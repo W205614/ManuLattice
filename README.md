@@ -120,6 +120,8 @@ networks:
 
 镜像摘要绑定源码标签。发布页提供 SBOM、许可证、镜像内容标识和校验文件。[v0.3.0 Release](https://github.com/W205614/ManuLattice/releases/tag/v0.3.0)
 
+采用 PostgreSQL Alpine 的源码或后续镜像版本使用独立数据卷。已有 Trixie 实例按[数据库迁移步骤](docs/postgresql-alpine-upgrade.md)恢复后再切换。
+
 ## 源码启动
 
 沿用上面的前置条件，Compose 还需支持 `build.additional_contexts`。以下命令从固定版本构建 API 和 Web 镜像。开发时可把 `v0.3.0` 换成 `main`。

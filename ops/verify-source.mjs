@@ -119,7 +119,7 @@ try {
   assert.equal(compose(['port', 'web', '8080'], { capture: true }).trim(), '127.0.0.1:' + port)
   const db = compose(['ps', '-q', 'db'], { capture: true }).trim()
   assert.match(docker(['inspect', '-f', '{{range .Mounts}}{{.Name}}:{{.Destination}}{{end}}', db],
-    { capture: true }), new RegExp(project + '_database:/var/lib/postgresql'))
+    { capture: true }), new RegExp(project + '_database_alpine:/var/lib/postgresql'))
   assert.equal(compose(['exec', '-T', 'db', 'psql', '-X', '-U', 'manulattice_ops', '-d', 'manulattice',
     '-Atqc', 'SELECT count(*) FROM app.factory'], { capture: true }).trim(), '0')
 
