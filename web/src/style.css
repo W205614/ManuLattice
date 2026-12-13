@@ -186,6 +186,7 @@ tbody th { font-weight: 600; overflow-wrap: anywhere; }
   padding: 0;
   margin: 0;
 }
+.form-fields > button { align-self: end; }
 @media (max-width: 900px) {
   .workspace { display: block; }
   .app-header { padding: .5rem .75rem; gap: .6rem; }

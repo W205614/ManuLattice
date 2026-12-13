@@ -66,6 +66,12 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
   const factoryTime=new Intl.DateTimeFormat('sv-SE',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
   async function runInvestigation(page:Page, scenario:'DELIVERY'|'QUALITY', target:string) {
     await page.goto('/factories/'+factoryId+'/investigations?scenario='+scenario+'&target='+target)
+    if(scenario==='DELIVERY') {
+      await page.getByRole('button',{name:'查找订单行'}).click()
+      const choice=page.getByRole('combobox',{name:'订单行',exact:true})
+      await expect(choice).toContainText('WEB3-BRACKET')
+      await choice.selectOption({index:1})
+    }
     const started=Date.now()
     const pending=page.waitForResponse(response=>response.url().endsWith('/investigations')&&response.request().method()==='POST')
     await page.getByRole('button',{name:'发起调查',exact:true}).click()
@@ -328,6 +334,7 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     await expect(operator.getByRole('heading',{name:new RegExp('^'+ready.number+' .*已完工')})).toBeVisible()
     if (index===1) {
       expect(await operator.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+      await operator.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}))
       await operator.screenshot({path:test.info().outputPath('pilot-mobile-operation.png'),fullPage:true})
     }
     const finished=(await readRun()).finishedLotId
@@ -426,14 +433,13 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     }
     if(index===0) {
       if(process.env.MANULATTICE_E2E_AGENT) {
-        await runInvestigation(planner,'DELIVERY',line.id)
+        await runInvestigation(planner,'DELIVERY',order.number)
         await expect(planner.getByText(/已发 60；待发 40.*尚未超过承诺日/).first()).toBeVisible()
         await expect(planner.getByText(/缺料 40/).first()).toBeVisible()
         await planner.screenshot({path:test.info().outputPath('investigation.png'),fullPage:true})
-        await planner.getByLabel('客户订单号或订单行 ID').fill(order.number)
+        await planner.getByLabel('客户订单号或订单行 ID').fill(line.id)
         await expect(planner.getByRole('heading',{name:'已确认事实'})).toHaveCount(0)
-        await planner.getByRole('button',{name:'查找订单行'}).click()
-        await expect(planner.getByRole('combobox',{name:'订单行',exact:true})).toContainText('WEB3-BRACKET')
+        await expect(planner.getByRole('combobox',{name:'订单行',exact:true})).toHaveCount(0)
       }
       await receivePart(1,'50','40','10')
     }
