@@ -1,6 +1,13 @@
-# 将 ManuLattice 数据库迁移到 PostgreSQL Alpine
+# ManuLattice 数据库备份、迁移与回退
 
-采用 PostgreSQL 18.7 Alpine 的 Compose 配置默认使用 `<项目名>_database_alpine`。v0.3.0 及之前的 Trixie 配置使用 `<项目名>_database`。新安装直接创建 Alpine 卷。已有实例从 Trixie 导出数据，再恢复到 Alpine 的空卷，以便在目标系统上重建索引。迁移期间保留旧卷、Compose 文件、镜像引用和私有配置。
+以下步骤适用于将 v0.3.0 的 Trixie 数据库迁至 Alpine，也适用于从 v0.3.1 Alpine 升级到 v0.4.0 时保留原 V5 卷。新安装可直接按 [README](../README.md#运行-v040) 启动。
+
+| 来源 | 默认卷 | 切换时注意 |
+| --- | --- | --- |
+| v0.3.0 Trixie | `<项目名>_database` | 逻辑导出后恢复到新的 Alpine 卷，在目标系统重建索引 |
+| v0.3.1 Alpine | `<项目名>_database_alpine` | 与 v0.4.0 同名。保留 V5 原卷时必须指定另一个目标卷 |
+
+迁移期间保留旧卷、Compose 文件、镜像引用和私有配置。以下示例假设原项目名为 `manulattice`，演练项目名为 `manulattice-restore`。按实际安装替换，确认演练项目和目标卷未被使用。
 
 ## 导出
 
@@ -18,7 +25,7 @@ docker compose -p manulattice -f compose.yaml -f compose.images.yaml stop db
 
 ## 恢复与切换
 
-先在新检出中使用独立 Compose 项目名、空数据库卷和空闲 Web 端口验证恢复。配置数据库口令和目标应用镜像后，启动数据库并创建应用角色。最后启动整套服务，让 Flyway 检查恢复的数据库版本。
+先在 v0.4.0 检出中使用独立 Compose 项目名、空数据库卷和空闲 Web 端口验证恢复。配置数据库口令和目标应用镜像后，只启动数据库并创建应用角色。导入完成后再启动整套服务。此时 Flyway 会执行尚未应用的迁移，直至 V6。
 
 ```sh
 docker compose -p manulattice-restore -f compose.yaml -f compose.images.yaml up -d --wait db
@@ -28,6 +35,27 @@ docker compose -p manulattice-restore -f compose.yaml -f compose.images.yaml exe
 docker compose -p manulattice-restore -f compose.yaml -f compose.images.yaml up -d --wait
 ```
 
-`--clean` 用于替换初始化任务预建的空 `app` schema，以上恢复命令仅用于新建的目标数据库。核对 Flyway、原账号登录、关键业务记录、文本排序和搜索后，正式切换使用已验收流程及新的空 Alpine 卷。应用镜像和可选 Agent 文件随目标版本配置。
+`--clean` 用于替换初始化任务预建的空 `app` schema，以上恢复命令仅用于新建的目标数据库。核对 Flyway V6、原账号登录、关键业务记录、文本排序和搜索。用演练项目的相同参数执行 `stop`。若演练后恢复了业务写入，正式切换前必须再次停写并重新导出最新备份。
 
-需要回退时，停止写入 Alpine 实例，再用旧 Compose 配置和原 Trixie 卷启动旧版。切换后已产生新业务写入时，先按业务流程核对并保全新增数据。
+### 正式切换
+
+沿用原项目名，在新检出中创建本地覆盖文件 `compose.upgrade.yaml`。将示例卷名替换为本次安装独有、尚未使用的名称。若已有其他覆盖文件指定卷名，将此文件放在最后。
+
+```yaml
+volumes:
+  database_alpine:
+    name: manulattice_database_v040_new
+```
+
+先用目标配置检查实际卷名。下面用 Python 3 从 Compose 解析结果中只取出卷名（Windows 可将 `python3` 换成 `python`）。第一条命令应显示新卷名，第二条应明确报告该卷不存在。若卷名不符、卷已存在或无法连接 Docker，先核实原因，勿执行恢复命令。
+
+```sh
+docker compose -p manulattice -f compose.yaml -f compose.images.yaml -f compose.upgrade.yaml config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["volumes"]["database_alpine"]["name"])'
+docker volume inspect manulattice_database_v040_new
+```
+
+按上面的五条恢复命令依次操作，将 `-p manulattice-restore` 换成原项目名，并在每条命令的 Compose 文件列表末尾追加 `-f compose.upgrade.yaml`。使用正式端口和停写后的备份，按原部署附加可选 Agent 等配置。复核数据后再开放写入。**后续启动、停止和维护都要沿用新卷覆盖文件**，避免下次启动迁移了保留的原卷。
+
+### 回退
+
+先停写，备份 V6 库并核对切换后新增的记录，再停止新版服务。使用旧版检出、原镜像、原配置和未迁移的旧卷启动，移除本次切换新增的覆盖参数。若原卷已就地升级，使用旧版配置将升级前备份恢复到另一个空卷，核对版本再启动旧应用。旧卷和升级前备份均不包含切换后新增的记录。
