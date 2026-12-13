@@ -17,6 +17,7 @@ const isId = computed(() => /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.tes
 interface OrderLine { id: string; materialCode: string; quantity: string; shipped: string; closeReason?: string }
 const lines = ref<OrderLine[]>([])
 const lineId = ref('')
+const selectedLine = computed(() => lines.value.find(line => line.id === lineId.value))
 const lookupOrder = computed(() => scenario.value === 'DELIVERY' && !isId.value && !lines.value.length)
 type Status = 'COMPLETED' | 'STALE' | 'UNAVAILABLE' | 'BUSY' | 'TIMEOUT' | 'INVALID_MODEL' | 'INSUFFICIENT_EVIDENCE'
 interface Source { sourceId: string; version: string; excerpt: string; path: string }
@@ -109,12 +110,15 @@ async function investigate() {
         <select v-model="lineId" required :disabled="loading">
           <option disabled value="">选择订单行</option>
           <option v-for="(line, index) in lines" :key="line.id" :value="line.id">
-            {{ index + 1 }} · {{ line.materialCode }} · 订购 {{ line.quantity }} · 已发 {{ line.shipped }}{{ line.closeReason ? ' · 短交关闭' : '' }}
+            {{ index + 1 }} · {{ line.materialCode }}
           </option>
         </select>
       </label>
       <button type="submit" class="primary" :disabled="loading">{{ lookupOrder ? '查找订单行' : '发起调查' }}</button>
     </form>
+    <p v-if="selectedLine" class="selection">
+      {{ selectedLine.materialCode }} · 订购 {{ selectedLine.quantity }} · 已发 {{ selectedLine.shipped }}{{ selectedLine.closeReason ? ' · 短交关闭' : '' }}
+    </p>
     <p v-if="loading" role="status">正在整理证据和核对引用…</p>
     <p v-if="problem" class="notice error" role="alert">{{ problem }}</p>
     <template v-if="result">
@@ -146,6 +150,7 @@ async function investigate() {
 </template>
 
 <style scoped>
+.selection { background: var(--green-soft); border-radius: .42rem; padding: .55rem .8rem; }
 .investigation-fields { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
 .investigation-fields label { flex: 1 1 12rem; }
 .investigation-fields .order-line { flex: 2 1 20rem; }

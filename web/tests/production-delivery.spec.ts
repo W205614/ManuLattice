@@ -73,6 +73,7 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
       await choice.selectOption({index:1})
       for (const width of [390,768,1280]) {
         await page.setViewportSize({width,height:720})
+        await expect(page.getByText('WEB3-BRACKET · 订购 100 · 已发 60',{exact:true})).toBeVisible()
         expect(await choice.evaluate(field => {
           const box=field.getBoundingClientRect()
           const label=field.closest('label')!.getBoundingClientRect()
