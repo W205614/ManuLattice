@@ -72,8 +72,9 @@ class PlanningController {
 
     @GetMapping("/sales-orders")
     Object salesList(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,
+                     @RequestParam(required=false) @Size(min=1,max=100) String number,
                      @RequestParam(defaultValue="0") @Min(0) int offset,@RequestParam(defaultValue="25") @Min(1) @Max(100) int size) {
-        return sales.orders(factory,UUID.fromString(actor),offset,size);
+        return sales.orders(factory,UUID.fromString(actor),number,offset,size);
     }
 
     @GetMapping("/sales-orders/{id}")

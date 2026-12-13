@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { Action } from '../types'
+import CatalogSelect from '../operations/CatalogSelect.vue'
 import { states, useOperations } from '../operations/useOperations'
 
 const props = defineProps<{ factoryId: string; accountId: string; actions: Action[] }>()
@@ -12,7 +13,7 @@ const entry = computed(() => props.actions.includes('QUALITY_ENTRY'))
 const approval = computed(() => props.actions.includes('QUALITY_APPROVAL'))
 interface Inspection { id: string; version: number; state: string; quantity: string; passed?: boolean; evidence?: string; submittedBy?: string;
   operation: string; executionNumber: string; executionId: string; criteria: string; specRevision: number }
-interface ExceptionRow { id: string; version: number; state: string; reason: string; executionNumber: string; executionId: string }
+interface ExceptionRow { id: string; version: number; state: string; reason: string; executionNumber: string; submittedBy: string }
 const inspections = ref<Inspection[]>([])
 const exceptions = ref<ExceptionRow[]>([])
 const editor = ref<Inspection>()
@@ -22,6 +23,7 @@ const route = useRoute()
 const router = useRouter()
 const selected = computed(() => typeof route.query.inspection === 'string' ? route.query.inspection : undefined)
 const executionId = ref(typeof route.query.run === 'string' ? route.query.run : '')
+const candidateRevision = ref(0)
 const reason = ref('')
 const offset = ref(0)
 
@@ -54,6 +56,7 @@ async function save() {
 
 async function decide(row: Inspection | ExceptionRow, action: string, exception = false) {
   if (!await submit(path + (exception ? '/exceptions/' : '/') + row.id + '/' + action, { version: row.version })) return
+  if (exception) candidateRevision.value++
   if (action === 'return' && !entry.value && selected.value === row.id) await router.replace({ query: {} })
   else await load()
 }
@@ -61,6 +64,7 @@ async function decide(row: Inspection | ExceptionRow, action: string, exception 
 async function requestException() {
   if (await submit(path + '/exceptions', { executionId: executionId.value, reason: reason.value })) {
     executionId.value = ''
+    candidateRevision.value++
     reason.value = ''
     await load(0)
   }
@@ -110,14 +114,23 @@ watch(selected, () => {
     </template>
     <form v-if="!selected && (entry || actions.includes('PRODUCTION_EXCEPTION'))" class="member-form stack" @submit.prevent="requestException">
       <h3>申请异常结算</h3>
-      <label>执行批 ID<input v-model.trim="executionId" required></label>
+      <p>可按执行批号或工单号查询有实际停机或已判不合格的在制批次。待审批期间暂停生产，可释放预留和退料。</p>
+      <CatalogSelect :key="candidateRevision" v-model="executionId" :factory-id="factoryId" :path="path + '/exception-candidates'"
+        label="异常执行批" required :disabled="pending" @session-expired="emit('sessionExpired')" />
       <label>无法继续的原因<textarea v-model.trim="reason" required maxlength="500"></textarea></label>
       <div><button type="submit" :disabled="pending">提交结算申请</button></div>
     </form>
     <ul v-if="exceptions.length" class="module-list">
       <li v-for="row in exceptions" :key="row.id">
-        <strong>{{ row.executionNumber }} · {{ states[row.state] }}</strong> {{ row.reason }}
-        <button v-if="approval && row.state === 'PENDING'" :disabled="pending" @click="decide(row, 'approve', true)">批准报废结算</button>
+        <strong>{{ row.executionNumber }} · {{ row.state === 'EXPIRED' ? '已失效' : row.state === 'CANCELLED' ? '已撤回' : states[row.state] }}</strong> {{ row.reason }}
+        <div v-if="row.state === 'PENDING'" class="actions">
+          <button v-if="row.submittedBy === accountId && (entry || actions.includes('PRODUCTION_EXCEPTION'))"
+            :disabled="pending" @click="decide(row, 'withdraw', true)">撤回结算申请</button>
+          <template v-if="approval && row.submittedBy !== accountId">
+            <button :disabled="pending" @click="decide(row, 'approve', true)">批准报废结算</button>
+            <button :disabled="pending" @click="decide(row, 'return', true)">退回结算申请</button>
+          </template>
+        </div>
       </li>
     </ul>
     <div v-if="!selected" class="actions">

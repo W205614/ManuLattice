@@ -59,6 +59,23 @@ public class SupplierCorrectionController {
                 """,factory,scope.supplier(),scope.supplier(),offset);
     }
 
+    @GetMapping("/lots")
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Object lots(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,
+                       @RequestParam(defaultValue="0") @Min(0) int offset,
+                       @RequestParam(defaultValue="20") @Min(1) @Max(100) int size,
+                       @RequestParam(required=false) UUID id,@RequestParam(defaultValue="") @Size(max=100) String q) {
+        access.require(factory,UUID.fromString(actor),false,QUALITY_INSPECTOR);
+        return jdbc.queryForList("""
+                SELECT l.id,l.number AS code,concat_ws(' · ',m.code,r.supplier_lot) AS name
+                FROM stock_lot l JOIN goods_receipt_line r ON (l.factory_id,l.receipt_line_id)=(r.factory_id,r.id)
+                JOIN material m ON (m.factory_id,m.id)=(l.factory_id,l.material_id)
+                WHERE l.factory_id=? AND l.id=coalesce(?,l.id)
+                  AND (strpos(lower(l.number),lower(?))>0 OR strpos(lower(m.code),lower(?))>0 OR strpos(lower(r.supplier_lot),lower(?))>0)
+                ORDER BY l.number DESC,l.id LIMIT ? OFFSET ?
+                """,factory,id,q,q,q,size,offset);
+    }
+
     @GetMapping("/{id}")
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Object detail(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,@PathVariable UUID id) {
@@ -71,6 +88,13 @@ public class SupplierCorrectionController {
                 SELECT lot_id AS "lotId",supplier_id AS "supplierId",disposition_id AS "dispositionId"
                 FROM supplier_correction WHERE factory_id=? AND id=?
                 """,factory,id));
+        if(scope.roles().contains(QUALITY_APPROVER) && "AWAITING_REVIEW".equals(result.get("state"))) {
+            result.put("approvedDispositions",jdbc.queryForList("""
+                    SELECT d.id,l.number,d.kind,d.quantity::text,d.reason FROM lot_disposition d
+                    JOIN stock_lot l ON (l.factory_id,l.id)=(d.factory_id,d.lot_id)
+                    WHERE d.factory_id=? AND d.lot_id=? AND d.state='APPROVED' ORDER BY d.decided_at DESC,d.id
+                    """,factory,result.get("lotId")));
+        }
         result.put("attachments",jdbc.queryForList("""
                 SELECT id,name,content_type AS "contentType",size_bytes AS "size",sha256
                 FROM correction_attachment WHERE factory_id=? AND correction_id=? AND (? OR share_with_supplier) ORDER BY name,id

@@ -10,6 +10,7 @@ import CatalogSelect from '../operations/CatalogSelect.vue'
 const props=defineProps<{ factoryId: string; accountId: string; actions: Action[]; confirmedRecovery?: ConfirmedRecovery }>()
 const emit=defineEmits<{ sessionExpired: [] }>()
 const { read,submit,loading,pending,problem,result }=useOperations(props.factoryId,()=>emit('sessionExpired'),props.accountId)
+const orderStates={...states,PARTIAL:'部分发货'} as Record<string,string>
 const sales=props.actions.includes('SALES_ORDERS')
 const planner=props.actions.includes('PRODUCTION_PLAN')
 const warehouse=props.actions.includes('SHIPMENT')
@@ -17,6 +18,7 @@ const buyer=props.actions.includes('PURCHASE')
 const route=useRoute()
 interface Demand { code: string; unit: string; required: string; available: string; inbound: string; shortage: string }
 interface SaleLine { id: string; materialId: string; materialCode: string; quantity: string; shipped: string; version: number;
+  pending: string; shortfall: string; available: string; awaiting: string; isolated: string;
   bomId?: string; bomRevision?: number; closeReason?: string; unallocated: string; demand?: Demand[]; workId?: string }
 interface Shipment { id: string; number: string; quantity: string }
 interface Sale extends Document { customerId: string; customerName: string; dueDate: string; lines: SaleLine[]; shipments: Shipment[] }
@@ -125,7 +127,7 @@ watch(()=>props.confirmedRecovery,recovery=>{
     <div v-else-if="list.length" class="table-scroll" tabindex="0" aria-label="客户订单列表">
       <table><thead><tr><th>订单</th><th>客户</th><th>承诺日期</th><th>状态</th><th>操作</th></tr></thead><tbody>
         <tr v-for="record in list.slice(0,20)" :key="record.id"><th scope="row">{{ record.number }}</th>
-          <td>{{ record.customerName }}</td><td>{{ record.dueDate.slice(0,10) }}</td><td>{{ states[record.state] }}</td>
+          <td>{{ record.customerName }}</td><td>{{ record.dueDate.slice(0,10) }}</td><td>{{ orderStates[record.state] }}</td>
           <td><button :disabled="pending" @click="select(record.id)">查看{{ record.number }}</button></td></tr>
       </tbody></table>
     </div>
@@ -134,27 +136,29 @@ watch(()=>props.confirmedRecovery,recovery=>{
       <button :disabled="!page || loading" @click="load(page-1)">上一页</button><button :disabled="list.length<=20 || loading" @click="load(page+1)">下一页</button>
     </div>
     <section v-if="current && !draft" class="member-form stack" aria-label="订单详情">
-      <h3>{{ current.number }} · {{ states[current.state] }}</h3>
+      <h3>{{ current.number }} · {{ orderStates[current.state] }}</h3>
       <div v-if="sales && current.state==='DRAFT'" class="actions"><button :disabled="pending" @click="edit(current)">编辑订单草稿</button>
         <button class="primary" :disabled="pending" @click="confirm">确认客户订单</button></div>
       <section v-for="line in current.lines" :key="line.id" class="panel stack">
         <h3>{{ line.materialCode }}</h3>
-        <p>订购 {{ line.quantity }} · 已发 {{ line.shipped }} · 待发 {{ (BigInt(line.quantity)-BigInt(line.shipped)).toString() }}</p>
-        <p v-if="line.closeReason">短交关闭 · {{ line.closeReason }}</p>
+        <p>订购 {{ line.quantity }} · 已发 {{ line.shipped }} · 待发 {{ line.pending }}</p>
+        <p v-if="line.closeReason">短交关闭 · 未履约 {{ line.shortfall }} · {{ line.closeReason }}</p>
+        <p v-else-if="line.pending==='0'">本行已发完</p>
+        <p v-if="line.workId && line.pending!=='0'">放行可用 {{ line.available }} · 成品待终检 {{ line.awaiting }} · 成品隔离 {{ line.isolated }}</p>
         <p v-if="line.bomId">冻结 BOM 第 {{ line.bomRevision }} 版 · 未分配生产额度 {{ line.unallocated }}</p>
         <div v-if="line.demand?.length" class="table-scroll" tabindex="0" aria-label="物料需求">
           <table><thead><tr><th>物料</th><th>需求</th><th>可用</th><th>缺料</th><th>未结采购</th></tr></thead>
             <tbody><tr v-for="part in line.demand" :key="part.code"><th scope="row">{{ part.code }}</th><td>{{ part.required }} {{ part.unit }}</td>
               <td>{{ part.available }}</td><td>{{ part.shortage }}</td><td>{{ part.inbound }}</td></tr></tbody></table>
         </div>
-        <div v-if="line.bomId && !line.closeReason" class="actions">
-          <button v-if="planner && !line.workId" :disabled="pending" @click="refreshDemand(line)">重算需求版本</button>
-          <button v-if="planner && !line.workId" class="primary" :disabled="pending" @click="open('release',line)">下达工单</button>
+        <div v-if="line.bomId" class="actions">
+          <button v-if="planner && !line.workId && line.pending!=='0'" :disabled="pending" @click="refreshDemand(line)">重算需求版本</button>
+          <button v-if="planner && !line.workId && line.pending!=='0'" class="primary" :disabled="pending" @click="open('release',line)">下达工单</button>
           <RouterLink v-if="line.workId && (planner || warehouse)" :to="{ name:'factory', params:{factoryId,section:'production'}, query:{work:line.workId} }">查看关联工单</RouterLink>
-          <RouterLink v-if="buyer" :to="{name:'factory',params:{factoryId,section:'purchase'},query:{demandLine:line.id}}">引用需求申请采购</RouterLink>
+          <RouterLink v-if="buyer && line.pending!=='0'" :to="{name:'factory',params:{factoryId,section:'purchase'},query:{demandLine:line.id}}">引用需求申请采购</RouterLink>
           <RouterLink v-if="actions.includes('DELIVERY_INVESTIGATION')" :to="{name:'factory',params:{factoryId,section:'investigations'},query:{scenario:'DELIVERY',target:line.id}}">解释交期风险</RouterLink>
-          <button v-if="warehouse && line.workId && line.quantity!==line.shipped" :disabled="pending" @click="open('ship',line)">登记发货</button>
-          <button v-if="sales && line.quantity!==line.shipped" :disabled="pending" @click="open('close',line)">短交关闭</button>
+          <button v-if="warehouse && line.workId && line.pending!=='0'" :disabled="pending" @click="open('ship',line)">登记发货</button>
+          <button v-if="sales && line.pending!=='0'" :disabled="pending" @click="open('close',line)">短交关闭</button>
         </div>
       </section>
       <form v-if="lineAction" class="stack" @submit.prevent="act">

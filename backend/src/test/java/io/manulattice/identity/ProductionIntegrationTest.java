@@ -60,7 +60,8 @@ class ProductionIntegrationTest {
         var day=LocalDate.now(java.time.ZoneId.of(zone));
         var reportPath="/reports?from="+day+"&through="+day;
         var before=details(analyst,reportPath).get("incoming");
-        String raw=create(buyer,"/master/materials",Map.of("code","STEEL","name","钢坯","unit","件"));
+        assertThat(before.findValuesAsString("unit")).doesNotContain("千克");
+        String raw=create(buyer,"/master/materials",Map.of("code","STEEL","name","钢坯","unit","千克"));
         String product=create(buyer,"/master/materials",Map.of("code","BRACKET","name","支架","unit","件"));
         String depot=create(buyer,"/master/warehouses",Map.of("code","W-01","name","样板仓"));
         String location=create(buyer,"/master/locations",Map.of("code","R-01","name","样板库位","warehouseId",depot));
@@ -151,6 +152,8 @@ class ProductionIntegrationTest {
         reportComplete(second,0,"40");
         processSecond(second,secondDevice,"40");
         String finishedB=finish(second,location);
+        assertThat(investigate(planner,"DELIVERY",line).get("facts").findValuesAsString("text").toString())
+                .contains("已发 60；待发 40","成品待终检 40").doesNotContain("缺料");
         approveFinished(second,true);
         var captured=new CountDownLatch(1);
         var resume=new CountDownLatch(1);
@@ -190,9 +193,9 @@ class ProductionIntegrationTest {
         assertThat(isolatedTrace.findValuesAsString("id")).containsExactly(id(held));
         var quality=investigate(inspector,"QUALITY",id(find(forward,"state","SPLIT")));
         assertThat(quality.get("status").asString()).isEqualTo("COMPLETED");
-        assertThat(quality.get("facts").findValuesAsString("text").toString()).contains("相关成品 40 件","已发货 40 件","隔离在库 10 件");
+        assertThat(quality.get("facts").findValuesAsString("text").toString()).contains("相关成品 40 件","已发货 40 件","隔离在库 10 千克");
         var isolated=investigate(inspector,"QUALITY",id(held));
-        assertThat(isolated.get("facts").findValuesAsString("text").toString()).contains("相关成品 0","已发货 0","隔离在库 10 件");
+        assertThat(isolated.get("facts").findValuesAsString("text").toString()).contains("相关成品 0","已发货 0","隔离在库 10 千克");
         int attempts=model.calls.get();
         assertFailure(warehouse.submit(factory+"/investigations",Map.of("scenario","QUALITY","targetId",id(held)),UUID.randomUUID()),403,"ACTION_FORBIDDEN");
         assertFailure(inspector.submit(factory+"/investigations",Map.of("scenario","QUALITY","targetId",UUID.randomUUID()),UUID.randomUUID()),404,"NOT_FOUND");
@@ -239,9 +242,9 @@ class ProductionIntegrationTest {
         } finally {
             model.response=ModelFixture::complete;
         }
-        var after=details(analyst,reportPath).get("incoming");
-        assertThat(after.get("numerator").asLong()-before.get("numerator").asLong()).isEqualTo(100);
-        assertThat(after.get("denominator").asLong()-before.get("denominator").asLong()).isEqualTo(110);
+        var after=find(details(analyst,reportPath).get("incoming"),"unit","千克");
+        assertThat(after.get("numerator").asString()).isEqualTo("100");
+        assertThat(after.get("denominator").asString()).isEqualTo("110");
         assertFailure(warehouse.get(factory+reportPath),403,"ACTION_FORBIDDEN");
     }
 
@@ -365,7 +368,25 @@ class ProductionIntegrationTest {
         var running=step(run,0);
         assertFailure(operator.submit(factory+"/production-steps/"+id(running)+"/report",
                 Map.of("version",running.get("version").asLong(),"good","6","bad","0"),UUID.randomUUID()),409,"DEVICE_DOWNTIME");
+        String exceptions="/production/quality/exceptions";
+        String candidates="/production/quality/exception-candidates?id="+run;
+        assertThat(details(operator,candidates).get(0).get("code").asString()).isEqualTo(run(run).get("number").asString());
+        var application=Map.of("executionId",run,"reason","停机期间申请异常结算");
+        String pendingException=command(operator,exceptions,application);
+        assertThat(details(operator,candidates).size()).isZero();
         command(maintainer,"/maintenance/downtime/"+actualDuringStep+"/resume",Map.of("version",1));
+        assertFailure(operator.submit(factory+"/production-steps/"+id(running)+"/report",
+                Map.of("version",running.get("version").asLong(),"good","6","bad","0"),UUID.randomUUID()),409,"EXECUTION_EXCEPTION_PENDING");
+        assertFailure(inspector.submit(factory+exceptions+"/"+pendingException+"/withdraw",Map.of("version",1),UUID.randomUUID()),
+                403,"ACTION_FORBIDDEN");
+        command(operator,exceptions+"/"+pendingException+"/withdraw",Map.of("version",1));
+        assertThat(find(details(operator,exceptions),"id",pendingException).get("state").asString()).isEqualTo("CANCELLED");
+        assertThat(id(details(inspector,candidates).get(0))).isEqualTo(run);
+        String resubmitted=command(inspector,exceptions,application);
+        command(qualityApproval,exceptions+"/"+resubmitted+"/return",Map.of("version",1));
+        assertThat(find(details(operator,exceptions),"id",resubmitted).get("state").asString()).isEqualTo("RETURNED");
+        assertFailure(qualityApproval.submit(factory+exceptions+"/"+resubmitted+"/approve",Map.of("version",1),UUID.randomUUID()),
+                409,"VERSION_CONFLICT");
         reportComplete(run,0,"6");
         var finished=OffsetDateTime.parse(step(run,0).get("finishedAt").asString()).plus(1,ChronoUnit.MILLIS);
         book(step(run,1),bender,finished,6);
@@ -388,6 +409,9 @@ class ProductionIntegrationTest {
         processSecond(retry,bender,"6");
         String good=finish(retry,location);
         approveFinished(retry,true);
+        command(maintainer,"/maintenance/"+task+"/claim",Map.of("version",1));
+        assertFailure(warehouse.submit(factory+"/maintenance/"+task+"/spares",
+                Map.of("version",2,"lotId",good,"locationId",location,"quantity","1"),UUID.randomUUID()),409,"FINISHED_LOT_NOT_SPARE");
 
         var finalLot=find(details(inspector,"/lot-quality?released=true"),"id",good);
         command(warehouse,"/sales-lines/"+line+"/shipments",shipment(2,good,location,"2"));
@@ -562,7 +586,37 @@ class ProductionIntegrationTest {
         reserveIssue(replacement,rawLot("REMAKE-EXTRA"),location,"40");
         runProduct(replacement,cutting,bending,location,"40");
         approveFinished(replacement,true);
-        command(warehouse,"/sales-lines/"+line+"/shipments",shipment(3,run(replacement).get("finishedLotId").asString(),location,"40"));
+        String finished=run(replacement).get("finishedLotId").asString();
+        var stockApproval=worker(admin,"manufacturing-stock-approval","INVENTORY_APPROVER");
+        String balance="/inventory/balances?lotId="+finished;
+        String counts="/inventory/counts";
+        String stale=command(warehouse,counts,Map.of("lotId",finished,"locationId",location,
+                "version",details(warehouse,balance).get(0).get("version").asLong(),"observed","35"));
+        command(warehouse,"/sales-lines/"+line+"/shipments",shipment(3,finished,location,"5"));
+        assertFailure(stockApproval.submit(factory+counts+"/"+stale+"/approve",Map.of("version",1),UUID.randomUUID()),
+                409,"COUNT_BASELINE_CHANGED");
+        command(stockApproval,counts+"/"+stale+"/return",Map.of("version",1,"reason","发货后重盘"));
+        String loss=command(warehouse,counts,Map.of("lotId",finished,"locationId",location,
+                "version",details(warehouse,balance).get(0).get("version").asLong(),"observed","30"));
+        assertThat(run(replacement).get("releasedQuota").asString()).isEqualTo("0");
+        var approvalKey=UUID.randomUUID();
+        for(int i=0;i<2;i++) {
+            var response=stockApproval.submit(factory+counts+"/"+loss+"/approve",Map.of("version",1),approvalKey);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        }
+        assertThat(run(replacement).get("releasedQuota").asString()).isEqualTo("5");
+        assertThat(details(warehouse,balance).get(0).get("onHand").asString()).isEqualTo("30");
+        var afterLoss=find(details(planner,"/work-orders?size=100"),"id",work);
+        assertThat(afterLoss.get("allocated").asString()).isEqualTo("95");
+        String makeup=execution(work,afterLoss.get("version").asInt(),"5");
+        String additional=purchase(supplier,raw,line,"5");
+        receive(additional,id(details(warehouse,"/purchase-orders/"+additional).get("lines").get(0)),location,2,"REMAKE-LOSS","5");
+        incoming("REMAKE-LOSS","5","0");
+        reserveIssue(makeup,rawLot("REMAKE-LOSS"),location,"5");
+        runProduct(makeup,cutting,bending,location,"5");
+        approveFinished(makeup,true);
+        command(warehouse,"/sales-lines/"+line+"/shipments",shipment(4,finished,location,"30"));
+        command(warehouse,"/sales-lines/"+line+"/shipments",shipment(5,run(makeup).get("finishedLotId").asString(),location,"5"));
         assertThat(details(sales,"/sales-orders/"+order).get("state").asString()).isEqualTo("SHIPPED");
     }
 

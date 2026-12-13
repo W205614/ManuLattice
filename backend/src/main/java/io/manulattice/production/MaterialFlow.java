@@ -41,6 +41,7 @@ class MaterialFlow {
         return commands.once(scope,"allocate-production-stock",key,List.of(run,normalized),()->{
             var locked=runs.lockRun(factory,run);
             requireOpen(locked);
+            runs.requireNoPendingException(factory,run);
             var lots=new TreeMap<UUID,StockLedger.Lot>();
             normalized.stream().map(Allocation::lot).distinct().sorted().forEach(id->{
                 var lot=stock.lockLot(factory,id); stock.requireReleased(lot); lots.put(id,lot);
@@ -97,6 +98,7 @@ class MaterialFlow {
         long amount=quantity(input.quantity(),false);
         return commands.once(scope,"issue-execution-material",key,List.of(run,reservation,amount),()->{
             var locked=runs.lockRun(factory,run); requireOpen(locked);
+            runs.requireNoPendingException(factory,run);
             var row=data.require("SELECT * FROM stock_reservation WHERE factory_id=? AND id=? AND execution_id=?",factory,reservation,run);
             UUID lotId=id(row,"lot_id"), location=id(row,"location_id");
             stock.requireReleased(stock.lockLot(factory,lotId));
@@ -122,7 +124,10 @@ class MaterialFlow {
         long amount=quantity(input.quantity(),false);
         return commands.once(scope,consume?"consume-issued-material":"return-issued-material",key,List.of(run,issue,input.version(),amount),()->{
             var locked=runs.lockRun(factory,run); requireOpen(locked);
-            if(consume) state(locked.run(),"RUNNING");
+            if(consume) {
+                state(locked.run(),"RUNNING");
+                runs.requireNoPendingException(factory,run);
+            }
             var pointer=data.require("SELECT lot_id,location_id FROM material_issue WHERE factory_id=? AND id=? AND execution_id=?",factory,issue,run);
             UUID location=id(pointer,"location_id");
             var lot=stock.lockLot(factory,id(pointer,"lot_id"));

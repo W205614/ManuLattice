@@ -121,6 +121,7 @@ async function receive() {
 onMounted(async () => {
   await reload()
   if (applications && canBuy && route.query.demandLine) edit()
+  else if (applications && typeof route.query.application === 'string') await select(route.query.application)
   if (!applications && typeof route.query.order === 'string') await select(route.query.order)
 })
 watch(() => route.query.order, id => {

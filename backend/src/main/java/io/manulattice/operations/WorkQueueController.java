@@ -36,7 +36,8 @@ class WorkQueueController {
         return new Queue(preview(scope,Category.production),preview(scope,Category.deliveries),
                 preview(scope,Category.incoming),preview(scope,Category.downtime),preview(scope,Category.recalls),
                 preview(scope,Category.receiving),preview(scope,Category.finalInspection),preview(scope,Category.shipping),
-                preview(scope,Category.processInspection));
+                preview(scope,Category.processInspection),preview(scope,Category.purchaseApproval),
+                preview(scope,Category.countApproval),preview(scope,Category.maintenance));
     }
 
     @GetMapping("/api/v1/factories/{factory}/work-queue/{category}")
@@ -52,7 +53,8 @@ class WorkQueueController {
     }
 
     private Scope scope(UUID factory,String actor) {
-        return access.require(factory,UUID.fromString(actor),false,PLANNER,OPERATOR,SALES,WAREHOUSE,QUALITY_INSPECTOR,QUALITY_APPROVER);
+        return access.require(factory,UUID.fromString(actor),false,PLANNER,OPERATOR,SALES,WAREHOUSE,QUALITY_INSPECTOR,QUALITY_APPROVER,
+                PURCHASE_APPROVER,INVENTORY_APPROVER,MAINTENANCE);
     }
 
     private List<Map<String,Object>> preview(Scope scope,Category category) {
@@ -62,6 +64,9 @@ class WorkQueueController {
     private static boolean allowed(Scope scope,Category category) {
         var roles=scope.roles();
         return switch(category) {
+            case purchaseApproval -> roles.contains(PURCHASE_APPROVER);
+            case countApproval -> roles.contains(INVENTORY_APPROVER);
+            case maintenance -> roles.contains(MAINTENANCE);
             case production -> roles.contains(PLANNER) || roles.contains(OPERATOR);
             case deliveries -> roles.contains(PLANNER) || roles.contains(SALES) || roles.contains(WAREHOUSE);
             case receiving, shipping -> roles.contains(WAREHOUSE);
@@ -75,6 +80,24 @@ class WorkQueueController {
         var factory=scope.factory();
         var roles=scope.roles();
         return switch(category) {
+            case purchaseApproval -> jdbc.queryForList("""
+                    SELECT a.id,a.number,s.name AS supplier,count(*) OVER() AS total
+                    FROM purchase_application a JOIN supplier s ON (a.factory_id,a.supplier_id)=(s.factory_id,s.id)
+                    WHERE a.factory_id=? AND a.state='PENDING' AND a.submitted_by<>?
+                    ORDER BY a.number,a.id LIMIT ? OFFSET ?
+                    """,factory,scope.actor(),size,offset);
+            case countApproval -> jdbc.queryForList("""
+                    SELECT c.id,c.number,l.number AS "lotNumber",count(*) OVER() AS total
+                    FROM stock_count c JOIN stock_lot l ON (c.factory_id,c.lot_id)=(l.factory_id,l.id)
+                    WHERE c.factory_id=? AND c.state='PENDING' AND c.submitted_by<>?
+                    ORDER BY c.number,c.id LIMIT ? OFFSET ?
+                    """,factory,scope.actor(),size,offset);
+            case maintenance -> jdbc.queryForList("""
+                    SELECT t.id,t.state,t.description,d.code,t.due_date::text AS "dueDate",count(*) OVER() AS total
+                    FROM maintenance_task t JOIN device d ON (t.factory_id,t.device_id)=(d.factory_id,d.id)
+                    WHERE t.factory_id=? AND (t.state='OPEN' OR (t.state='IN_PROGRESS' AND t.assignee=?))
+                    ORDER BY (t.kind='REPAIR') DESC,t.due_date,t.id LIMIT ? OFFSET ?
+                    """,factory,scope.actor(),size,offset);
             case production -> production(factory,roles.contains(PLANNER),offset,size);
             case deliveries -> deliveries(factory,offset,size);
             case receiving -> receiving(factory,offset,size);
@@ -253,10 +276,11 @@ class WorkQueueController {
                 """,factory,size,offset);
     }
 
-    enum Category { production, deliveries, incoming, downtime, recalls, receiving, finalInspection, shipping, processInspection }
+    enum Category { production, deliveries, incoming, downtime, recalls, receiving, finalInspection, shipping, processInspection, purchaseApproval, countApproval, maintenance }
     record Page(long total,boolean hasMore,List<Map<String,Object>> items) {}
     record Queue(List<Map<String, Object>> production, List<Map<String, Object>> deliveries,
                  List<Map<String, Object>> incoming, List<Map<String, Object>> downtime,List<Map<String,Object>> recalls,
                  List<Map<String,Object>> receiving, List<Map<String,Object>> finalInspection, List<Map<String,Object>> shipping,
-                 List<Map<String,Object>> processInspection) {}
+                 List<Map<String,Object>> processInspection,List<Map<String,Object>> purchaseApproval,
+                 List<Map<String,Object>> countApproval,List<Map<String,Object>> maintenance) {}
 }

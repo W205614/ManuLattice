@@ -207,6 +207,7 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
       await planner.goto('/factories/'+factoryId)
       const task=planner.getByRole('list',{name:'待办与异常'}).getByRole('link',{name:new RegExp(ready.number)})
       await expect(task).toContainText('待预约')
+      await planner.screenshot({path:test.info().outputPath('pilot-workbench.png'),fullPage:true})
       await task.click()
       await expect(planner.getByLabel('执行批详情')).toContainText(ready.number)
     }
@@ -325,6 +326,10 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     await operator.getByRole('combobox',{name:'成品库位',exact:true}).selectOption(location.id)
     await operator.getByRole('button',{name:'提交完工入待检',exact:true}).click()
     await expect(operator.getByRole('heading',{name:new RegExp('^'+ready.number+' .*已完工')})).toBeVisible()
+    if (index===1) {
+      expect(await operator.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+      await operator.screenshot({path:test.info().outputPath('pilot-mobile-operation.png'),fullPage:true})
+    }
     const finished=(await readRun()).finishedLotId
     if(!finished)throw new Error('Missing finished lot')
     const finals=await get<(Row&{executionId:string})[]>(inspector,'/final-inspections')
@@ -424,6 +429,11 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
         await runInvestigation(planner,'DELIVERY',line.id)
         await expect(planner.getByText(/已发 60；待发 40.*尚未超过承诺日/).first()).toBeVisible()
         await expect(planner.getByText(/缺料 40/).first()).toBeVisible()
+        await planner.screenshot({path:test.info().outputPath('investigation.png'),fullPage:true})
+        await planner.getByLabel('客户订单号或订单行 ID').fill(order.number)
+        await expect(planner.getByRole('heading',{name:'已确认事实'})).toHaveCount(0)
+        await planner.getByRole('button',{name:'查找订单行'}).click()
+        await expect(planner.getByRole('combobox',{name:'订单行',exact:true})).toContainText('WEB3-BRACKET')
       }
       await receivePart(1,'50','40','10')
     }
@@ -431,7 +441,11 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
   await sales.reload()
   await sales.getByRole('button',{name:new RegExp('^查看'+order.number)}).click()
   await expect(sales.getByRole('heading',{name:/^SO-.*已发完$/})).toBeVisible()
-  await warehouse.goto('/factories/'+factoryId+'/trace?type=shipment&forward=false&id='+shipments[1])
+  await sales.screenshot({path:test.info().outputPath('sales-order.png'),fullPage:true})
+  const delivery=await get<{shipments:{id:string;number:string}[]}>(sales,'/sales-orders/'+order.id)
+  const secondNumber=delivery.shipments.find(row=>row.id===shipments[1])!.number
+  await warehouse.goto('/factories/'+factoryId+'/trace?type=shipment&forward=false&number='+secondNumber)
+  await expect(warehouse.getByLabel('本页追溯关系')).toContainText('执行批')
   const trace=warehouse.locator('[aria-label="追溯结果"] table')
   await expect(trace.getByRole('row').filter({hasText:'发货明细'})).toContainText('40')
   await expect(trace.getByRole('row').filter({has:warehouse.getByRole('rowheader',{name:'收货',exact:true})})).toHaveCount(1)
@@ -439,11 +453,11 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
   await proof.getByText('查看追溯记录').click()
   await expect(proof.getByText(/WEB3-CUTTER/)).toBeVisible()
   await expect(proof.getByText(/WEB3-BENDER/)).toBeVisible()
+  await warehouse.screenshot({path:test.info().outputPath('shipment-trace.png'),fullPage:true})
   const reverse=await get<{nodes:{id:string}[]}>(warehouse,'/trace/shipment/'+shipments[1]+'?forward=false')
   expect(reverse.nodes.map(node=>node.id)).toContain(receipts[1])
   expect(reverse.nodes.map(node=>node.id)).not.toContain(receipts[0])
-  const deliveries=await get<{shipments:{id:string;number:string}[]}>(sales,'/sales-orders/'+order.id)
-  const firstNumber=deliveries.shipments.find(row=>row.id===shipments[0])!.number
+  const firstNumber=delivery.shipments.find(row=>row.id===shipments[0])!.number
   const query=warehouse.getByLabel('单号、批号或对象 ID')
   await query.fill(firstNumber)
   await expect(trace).toBeHidden()
@@ -460,6 +474,7 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     .filter({has:inspector.getByRole('rowheader',{name:'批次',exact:true})})
     .filter({has:inspector.getByRole('cell',{name:targetNumber,exact:true})})
   await rawTrace.getByText('查看追溯记录').click()
+  await expect(rawTrace.getByRole('link',{name:`调查${targetNumber}影响`})).toBeVisible()
   await rawTrace.getByRole('link',{name:`查看${targetNumber}处置`}).click()
   await expect(inspector.getByRole('heading',{name:`${targetNumber} · 影响和处置记录`})).toBeVisible()
   await expect(inspector.getByRole('button',{name:'再隔离批次',exact:true})).toBeVisible()
@@ -479,6 +494,8 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
     await runInvestigation(inspector,'QUALITY',parents[1]!)
     await expect(inspector.getByText(/相关成品 40 件，已发货 40 件，追溯范围内隔离在库 10 件/)).toBeVisible()
     await expect(inspector.getByText(/获准用于本次调查的整改 TXT 摘录/)).toBeVisible()
+    await inspector.getByLabel('批号或批次 ID').fill(targetNumber)
+    await expect(inspector.getByRole('heading',{name:'已确认事实'})).toHaveCount(0)
     expect((await inspector.request.get(base+'/audit/investigation-usage')).status()).toBe(403)
     await admin.goto('/factories/'+factoryId+'/audit')
     await admin.getByText('Agent 调查用量与费用',{exact:true}).click()
@@ -580,9 +597,10 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
   await post(maintainer,'/maintenance',{deviceId:cutter.id,kind:'SERVICE',description:'切割设备周期保养',dueDate:soon,intervalDays:7})
   await post(maintainer,'/maintenance',{deviceId:cutter.id,kind:'REPAIR',description:'检查切割设备'})
   const otherTask=await post(maintainer,'/maintenance',{deviceId:bender.id,kind:'REPAIR',description:'检查折弯设备'})
-  await maintainer.goto('/factories/'+factoryId+'/maintenance')
+  await maintainer.goto('/factories/'+factoryId)
+  await maintainer.getByRole('list',{name:'待办与异常'}).getByRole('link',{name:/检查切割设备/}).click()
   await expect(maintainer.getByRole('row').filter({hasText:'切割设备周期保养'}).getByRole('cell',{name:soon,exact:true})).toBeVisible()
-  await maintainer.getByRole('button',{name:/检查切割设备/}).click()
+  await expect(maintainer.getByRole('heading',{name:/检查切割设备/})).toBeVisible()
   await expect(maintainer.getByRole('button',{name:'领取维护',exact:true})).toBeVisible()
   await maintainer.route('**/maintenance/'+otherTask.id,route=>route.fulfill({status:503}),{times:1})
   await maintainer.getByRole('button',{name:/检查折弯设备/}).click()

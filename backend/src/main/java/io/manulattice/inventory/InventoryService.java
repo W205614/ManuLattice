@@ -9,6 +9,7 @@ import io.manulattice.identity.FactoryAuthorization.Scope;
 import io.manulattice.operations.BusinessCommands;
 import io.manulattice.operations.BusinessCommands.Receipt;
 import io.manulattice.operations.BusinessData;
+import io.manulattice.production.ProductionRuns;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -24,15 +25,17 @@ public class InventoryService {
     private final BusinessData data;
     private final BusinessCommands commands;
     private final StockLedger stock;
+    private final ProductionRuns runs;
 
     InventoryService(JdbcTemplate jdbc, FactoryAuthorization access, BusinessData data, BusinessCommands commands,
-                     StockLedger stock) {
+                     StockLedger stock, ProductionRuns runs) {
         this.jdbc = jdbc; this.access = access; this.data = data; this.commands = commands; this.stock = stock;
+        this.runs = runs;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<Map<String,Object>> balances(UUID factory, UUID actor, String state, UUID location, int offset, int size,
-                                            String query, UUID work, UUID lot, boolean availableOnly) {
+                                            String query, UUID work, UUID lot, boolean availableOnly, boolean spareOnly) {
         access.require(factory,actor,false,WAREHOUSE,INVENTORY_APPROVER,PLANNER,QUALITY_INSPECTOR,QUALITY_APPROVER);
         return jdbc.queryForList("""
                 SELECT l.id AS "lotId", l.number AS "lotNumber", l.state,l.parent_id AS "parentId", m.code AS "materialCode",
@@ -42,13 +45,13 @@ public class InventoryService {
                 JOIN material m ON (l.factory_id,l.material_id)=(m.factory_id,m.id)
                 JOIN stock_location s ON (b.factory_id,b.location_id)=(s.factory_id,s.id)
                 WHERE b.factory_id=? AND (?::text IS NULL OR l.state=?) AND (?::uuid IS NULL OR b.location_id=?)
-                    AND l.id=coalesce(?,l.id) AND (NOT ? OR (l.state='RELEASED' AND b.on_hand>b.reserved))
+                    AND l.id=coalesce(?,l.id) AND (NOT ? OR l.receipt_line_id IS NOT NULL) AND (NOT ? OR (l.state='RELEASED' AND b.on_hand>b.reserved))
                     AND (?::uuid IS NULL OR EXISTS (SELECT 1 FROM execution_batch e
                          WHERE (e.factory_id,e.id)=(l.factory_id,l.execution_id) AND e.work_order_id=?))
                     AND (strpos(lower(l.number),lower(?))>0 OR strpos(lower(m.code),lower(?))>0
                          OR strpos(lower(m.name),lower(?))>0 OR strpos(lower(s.code),lower(?))>0)
                 ORDER BY l.number,s.code,l.id,b.location_id LIMIT ? OFFSET ?
-                """,factory,state,state,location,location,lot,availableOnly,work,work,query,query,query,query,size,offset);
+                """,factory,state,state,location,location,lot,spareOnly,availableOnly,work,work,query,query,query,query,size,offset);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -122,15 +125,15 @@ public class InventoryService {
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public List<Map<String,Object>> counts(UUID factory, UUID actor, int offset,int size) {
+    public List<Map<String,Object>> counts(UUID factory, UUID actor, UUID id, int offset,int size) {
         access.require(factory,actor,false,WAREHOUSE,INVENTORY_APPROVER);
         return jdbc.queryForList("""
                 SELECT c.id,c.number,c.version,c.state,c.baseline::text,c.observed::text,c.submitted_by AS "submittedBy",
                     c.decision_reason AS "decisionReason",l.number AS "lotNumber",s.code AS "locationCode"
                 FROM stock_count c JOIN stock_lot l ON (c.factory_id,c.lot_id)=(l.factory_id,l.id)
                 JOIN stock_location s ON (c.factory_id,c.location_id)=(s.factory_id,s.id)
-                WHERE c.factory_id=? ORDER BY c.number DESC,c.id LIMIT ? OFFSET ?
-                """,factory,size,offset);
+                WHERE c.factory_id=? AND c.id=coalesce(?,c.id) ORDER BY c.number DESC,c.id LIMIT ? OFFSET ?
+                """,factory,id,size,offset);
     }
 
     @Transactional
@@ -160,7 +163,14 @@ public class InventoryService {
         if (!approve && (input.reason() == null || input.reason().isBlank())) throw ApiException.invalid("请输入退回原因。");
         String reason = approve ? "" : input.reason().trim();
         return commands.once(scope,approve ? "approve-stock-count" : "return-stock-count",key,List.of(id,input.version(),reason),() -> {
-            UUID lotId = id(data.require("SELECT lot_id FROM stock_count WHERE factory_id=? AND id=?",factory,id),"lot_id");
+            var source = data.require("""
+                    SELECT c.lot_id,l.execution_id FROM stock_count c JOIN stock_lot l ON (c.factory_id,c.lot_id)=(l.factory_id,l.id)
+                    WHERE c.factory_id=? AND c.id=?
+                    """,factory,id);
+            UUID lotId = id(source,"lot_id");
+            UUID execution = id(source,"execution_id");
+            // Match shipment and disposition lock order before changing finished stock.
+            UUID work = approve && execution != null ? runs.lockOutputWork(factory,execution) : null;
             var lot = stock.lockLot(factory,lotId);
             var count = data.require("SELECT * FROM stock_count WHERE factory_id=? AND id=? FOR UPDATE",factory,id);
             version(count,input.version());
@@ -179,7 +189,9 @@ public class InventoryService {
                 if (observed < balance.reserved()) throw ApiException.conflict("INSUFFICIENT_STOCK","实盘量低于已预留量。");
                 next = "APPROVED";
                 if (observed < balance.onHand()) {
-                    stock.post(factory,lotId,location,id,id,"COUNT_LOSS",observed-balance.onHand(),0,null);
+                    long loss = balance.onHand()-observed;
+                    stock.post(factory,lotId,location,id,id,"COUNT_LOSS",-loss,0,null);
+                    if (work != null) runs.releaseOutput(factory,work,execution,loss);
                 } else if (observed > balance.onHand()) {
                     next = "SURPLUS";
                     outcome = "已保留盘盈差异，请核对收货等源单。";

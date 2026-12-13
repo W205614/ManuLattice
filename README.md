@@ -1,12 +1,12 @@
 # ManuLattice
 
-ManuLattice 面向多工厂离散制造。采购、仓库、车间和质量岗位可以围绕同一订单办理收货、检验、领料、报工、放行和发货，并沿批次查出原料实耗、加工设备及交付去向。一个账号可在不同工厂持有不同角色，服务端按当前工厂授权和供应商主体检查访问。
+**面向多工厂离散制造的运营平台。** 采购、仓储、车间、质量和销售围绕同一张订单协作。从一笔发货可以反查实际投入的原料、加工设备和收货单，也可以从受影响批次追到客户交付、隔离和召回记录。
 
-工作台还涵盖采购审批、供应商整改、返工、设备维护和运营报表。车间可查看待过程检验的工序，质检岗可从待办打开过程检验或成品终检单，仓库可查看已有放行成品的待发订单。
+- **岗位工作台**按工厂和角色展示采购审批、收货、盘点、工单、检验、维修及交付风险。选择任务可打开对应单据。移动端可直接办理车间工序。
+- **订单履约**区分待生产、执行中、待终检、隔离、可发货和已短交数量。已确认的成品盘亏释放对应补产额度，订单成品禁止维修领用。
+- **AI 调查助手**按授权解释交期风险和质量异常，列出已核实事实、引用和需要人工确认的事项。系统保留业务审批边界。
 
-- **体验已发布版本**使用 [v0.3.1 预构建镜像](#运行-v031)。
-- **从源码启动**可[构建同一发布版本](#源码启动)，日常开发可改用 `main`。
-- **验证调查助手**可查看 [v0.3.1 真实模型验收](#发布验收)和[双模型评测](#agent-业务评测)。
+[运行 v0.4.0](#运行-v040) · [源码启动](#源码启动) · [模型配置](#只读调查助手) · [业务评测](#agent-业务评测) · [升级与回退](#升级与回退)
 
 ## 运行截图
 
@@ -46,7 +46,7 @@ ManuLattice 面向多工厂离散制造。采购、仓库、车间和质量岗�
 
 仓库从「待收货」队列打开指定采购单，查看供应商和按单位显示的待收量。查询操作回执时会显示对应的业务单号，正在处理的其他单据可以继续填写。[收货流程验收](web/tests/purchase-inventory.spec.ts)
 
-## 运行 v0.3.1
+## 运行 v0.4.0
 
 ### 前置条件
 
@@ -54,19 +54,19 @@ ManuLattice 面向多工厂离散制造。采购、仓库、车间和质量岗�
 
 ### 配置
 
-发行标签固定源码和部署文件。三个应用镜像公开可拉取。需要按摘要部署时，可从发布页复制完整引用，替换下文对应的版本标签。[v0.3.1 Release](https://github.com/W205614/ManuLattice/releases/tag/v0.3.1)
+发行标签固定源码和部署文件。三个应用镜像公开可拉取。需要按摘要部署时，可从发布页复制完整引用，替换下文对应的版本标签。[v0.4.0 Release](https://github.com/W205614/ManuLattice/releases/tag/v0.4.0)
 
 ```sh
-git clone --branch v0.3.1 https://github.com/W205614/ManuLattice.git
+git clone --branch v0.4.0 https://github.com/W205614/ManuLattice.git
 cd ManuLattice
 ```
 
 复制 `.env.example` 为 `.env`。默认 `MANULATTICE_SECRET_DIR=../manulattice-secrets`，可按需改为 Docker 可读的宿主目录。`MANULATTICE_PORT` 默认 `8085`，被占用时可改用空闲端口。加入以下镜像引用。
 
 ```dotenv
-MANULATTICE_API_IMAGE=ghcr.io/w205614/manulattice-api:v0.3.1
-MANULATTICE_WEB_IMAGE=ghcr.io/w205614/manulattice-web:v0.3.1
-MANULATTICE_AGENT_IMAGE=ghcr.io/w205614/manulattice-agent:v0.3.1
+MANULATTICE_API_IMAGE=ghcr.io/w205614/manulattice-api:v0.4.0
+MANULATTICE_WEB_IMAGE=ghcr.io/w205614/manulattice-web:v0.4.0
+MANULATTICE_AGENT_IMAGE=ghcr.io/w205614/manulattice-agent:v0.4.0
 ```
 
 在仓库外创建一个仅安装者可访问的 `manulattice-secrets` 目录。将 PostgreSQL 运维、迁移、应用的三个独立口令分别保存为 `db-ops`、`db-migrate`、`db-app`，将初始管理员口令保存为 `bootstrap-password`。每个文件使用 UTF-8，无 BOM 和末尾换行。管理员口令至少 12 个字符且 UTF-8 编码后最多 72 字节。Linux 宿主可将父目录设为 `0700`，让容器 UID 对按服务挂载的只读文件有读取权限。Windows 下使用受限用户目录，确认 Docker Desktop 能读取挂载文件。
@@ -114,18 +114,22 @@ networks:
 
 ### 升级与回退
 
-已有 Trixie 实例按[数据库迁移与回退步骤](docs/postgresql-alpine-upgrade.md)将备份恢复到新卷，再启动 v0.3.1。新配置使用 PostgreSQL 18.7 Alpine 和独立的 `<项目名>_database_alpine` 卷。切换前核对原账号、Flyway 版本和关键业务数据，并保留原 Trixie 卷与启动配置用于回退。
+v0.4.0 需要 Flyway V6。原 v0.3.1 Alpine 实例先停写、备份并在独立空卷验恢复，再使用相同的 Compose 项目名及新镜像运行启动命令。迁移会补回未关闭工单上历史盘亏和维修领用占用的成品额度，并使已结束执行批的待审异常申请失效。升级后核对工单额度、库存流水、成员和异常单。回退须停写，保全升级后的新增数据，再用原 V5 卷或恢复到独立新卷的升级前备份和原镜像启动。不要让旧应用连接已迁移的 V6 库。
+
+报表 API 的 `incoming` 改为按基础单位分组的数组，每项含 `unit`、`numerator`、`denominator`。订单行的 `pending` 表示仍需发货量，`shortfall` 表示短交结清的未履约量。Web 和 API 需一起升级。
+
+已有 Trixie 实例按[数据库迁移与回退步骤](docs/postgresql-alpine-upgrade.md)将备份恢复到新卷，再启动 v0.4.0。新配置使用 PostgreSQL 18.7 Alpine 和独立的 `<项目名>_database_alpine` 卷。切换前核对原账号、Flyway 版本和关键业务数据，并保留原 Trixie 卷与启动配置用于回退。
 
 从 v0.1.0 升级时，可先参考 [v0.3.0 的升级说明](https://github.com/W205614/ManuLattice/blob/8f7c6689d4e0d65362bee39e44071ec2be55b5ee/README.md#升级与回退)完成 Flyway V5 迁移。已启用调查助手的较早版本，请将内部令牌和模型密钥放在本地 `.env` 的 `MANULATTICE_AGENT_TOKEN` 和 `LLM_API_KEY`。
 
-发布页提供 API、Web 和 Agent 的镜像摘要、SBOM、许可证和校验文件。[v0.3.1 Release](https://github.com/W205614/ManuLattice/releases/tag/v0.3.1)
+发布页提供 API、Web 和 Agent 的镜像摘要、SBOM、许可证和校验文件。[v0.4.0 Release](https://github.com/W205614/ManuLattice/releases/tag/v0.4.0)
 
 ## 源码启动
 
-沿用上面的前置条件，Compose 还需支持 `build.additional_contexts`。以下命令从固定版本构建 API 和 Web 镜像。开发时可把 `v0.3.1` 换成 `main`。
+沿用上面的前置条件，Compose 还需支持 `build.additional_contexts`。以下命令从固定版本构建 API 和 Web 镜像。开发时可把 `v0.4.0` 换成 `main`。
 
 ```sh
-git clone --branch v0.3.1 https://github.com/W205614/ManuLattice.git ManuLattice-source
+git clone --branch v0.4.0 https://github.com/W205614/ManuLattice.git ManuLattice-source
 cd ManuLattice-source
 ```
 
@@ -238,7 +242,7 @@ v0.3.0 的发布 CI 用模型替身运行了 3 项浏览器用例，并对同一
 
 ### Agent 业务评测
 
-`node ops/verify-source.mjs --agent-eval` 在新建的隔离数据库中验证 12 个合成调查用例、引用、事实直出基线和用量汇总。`node ops/verify-source.mjs --agent-eval --agent-model` 还会用 `gpt-5.4-mini-2026-03-17` 和 `gpt-5.4-2026-03-05` 各逐题运行 3 次。真实模式读取本地 `.env` 或进程环境中的 `MANULATTICE_MODEL_ENDPOINT` 和 `LLM_API_KEY`，只发送合成证据。使用非 OpenAI 官方端点时，可在 `MANULATTICE_EVAL_TARIFFS` 中提供该端点的两条 JSON 费率记录以计算费用。
+`node ops/verify-source.mjs --agent-eval` 在新建的隔离数据库中验证 17 个合成调查用例（6 个质量、11 个交期）、引用、事实直出基线和用量汇总。`node ops/verify-source.mjs --agent-eval --agent-model` 还会用 `gpt-5.4-mini-2026-03-17` 和 `gpt-5.4-2026-03-05` 各逐题运行 3 次，合计 102 次。真实模式读取本地 `.env` 或进程环境中的 `MANULATTICE_MODEL_ENDPOINT` 和 `LLM_API_KEY`，只发送合成证据。使用非 OpenAI 官方端点时，可在 `MANULATTICE_EVAL_TARIFFS` 中提供该端点的两条 JSON 费率记录以计算费用。
 
 `MANULATTICE_MODEL_TARIFF` 接受单个 JSON 费率记录，`MANULATTICE_EVAL_TARIFFS` 接受此类记录组成的数组。`model` 应匹配供应商实际返回的标识。以下是 2026-12-10 评测时使用的记录示例，单位为每百万 Token。
 
@@ -246,7 +250,7 @@ v0.3.0 的发布 CI 用模型替身运行了 3 项浏览器用例，并对同一
 MANULATTICE_MODEL_TARIFF='{"model":"gpt-5.4-mini-2026-03-17","currency":"USD","source":"https://developers.openai.com/api/docs/models/gpt-5.4-mini","asOf":"2026-12-10","input":"0.75","cachedInput":"0.075","output":"4.50"}'
 ```
 
-发布前的选型轮使用同一合成快照和一组本地候选镜像。事实直出基线通过 12/12，两款模型在最终一轮均通过 36/36。按有效建议数、端到端耗时和估算费用保留 `gpt-5.4-mini`。
+v0.3.0 历史选型轮使用同一合成快照和一组本地候选镜像。事实直出基线通过 12/12，两款模型在最终一轮均通过 36/36。按有效建议数、端到端耗时和估算费用保留 `gpt-5.4-mini`。
 
 | 模型 | 盲审有效建议 | 端到端 P50 / P95 | 36 次估算费用 |
 | --- | --- | --- | --- |

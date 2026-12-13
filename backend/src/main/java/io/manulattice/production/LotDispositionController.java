@@ -174,9 +174,7 @@ public class LotDispositionController {
                         }
                         stock.changeState(factory,locked.lot(),kind==Kind.SCRAP?"SCRAPPED":"RETURNED_TO_SUPPLIER",id);
                         if(locked.run()!=null) {
-                            runs.freeCapacity(factory,locked.run().workId(),amount);
-                            jdbc.update("UPDATE execution_batch SET released_quota=released_quota+?,version=version+1 WHERE factory_id=? AND id=?",
-                                    amount,factory,locked.execution());
+                            runs.releaseOutput(factory,locked.run().workId(),locked.execution(),amount);
                         }
                     }
                     case REWORK -> {

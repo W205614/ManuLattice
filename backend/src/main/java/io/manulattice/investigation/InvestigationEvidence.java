@@ -156,45 +156,33 @@ class InvestigationEvidence {
 
     private void delivery(Scope scope,UUID id,Bundle bundle) {
         UUID factory=scope.factory();
-        var line=data.require("""
-                SELECT l.id,l.order_id,l.bom_id,l.version,l.quantity,l.shipped,l.close_reason,o.number,o.due_date,o.state,
-                       o.version AS order_version,w.id AS work_id,f.time_zone,
-                       (SELECT coalesce(sum(b.on_hand-b.reserved),0) FROM stock_balance b
-                        JOIN stock_lot lot ON (b.factory_id,b.lot_id)=(lot.factory_id,lot.id)
-                        JOIN execution_batch e ON (lot.factory_id,lot.execution_id)=(e.factory_id,e.id)
-                        WHERE e.factory_id=l.factory_id AND e.work_order_id=w.id AND lot.state='RELEASED') AS available
-                FROM sales_line l JOIN sales_order o ON (l.factory_id,l.order_id)=(o.factory_id,o.id)
-                JOIN factory f ON l.factory_id=f.id LEFT JOIN work_order w ON (l.factory_id,l.id)=(w.factory_id,w.sales_line_id)
-                WHERE l.factory_id=? AND l.id=?
-                """,factory,id);
+        var line=orders.deliveryLine(factory,id);
         String path="/sales-orders/"+line.get("order_id");
-        long pending=number(line,"quantity")-number(line,"shipped");
-        boolean closed=line.get("close_reason")!=null||"SHIPPED".equals(line.get("state"));
+        boolean closed="0".equals(line.get("pending"));
         var due=((Date)line.get("due_date")).toLocalDate();
         var today=bundle.now.atZoneSameInstant(ZoneId.of((String)line.get("time_zone"))).toLocalDate();
-        String timing=closed?"已结清":"DRAFT".equals(line.get("state"))?"尚未确认"
+        String timing=line.get("closeReason")!=null?"短交关闭，未履约 "+line.get("shortfall")
+                :closed?"已结清":"DRAFT".equals(line.get("state"))?"尚未确认"
                 :due.isBefore(today)?"已经超过承诺日":"尚未超过承诺日";
-        String description="订单 %s；承诺日期 %s；已发 %s；待发 %s；同订单放行量 %s；%s。"
-                .formatted(line.get("number"),due,line.get("shipped"),closed?0:pending,line.get("available"),timing);
+        String description="订单 %s；成品 %s；承诺日期 %s；已发 %s；待发 %s；本行放行可用 %s；成品待终检 %s；成品隔离 %s；%s。"
+                .formatted(line.get("number"),line.get("materialCode"),due,line.get("shipped"),line.get("pending"),
+                        line.get("available"),line.get("awaiting"),line.get("isolated"),timing);
         String order=bundle.add(id,line.get("version")+":"+line.get("order_version"),description,path);
         bundle.fact("delivery-state",description,order);
-        UUID work=id(line,"work_id");
-        UUID bom=id(line,"bom_id");
+        UUID work=id(line,"workId");
+        UUID bom=id(line,"bomId");
         if(closed||bom==null) return;
-        if(work==null) {
-            needs(bundle,path,bom,orders.demand(factory,bom,pending,null),"订单");
-            return;
-        }
+        long unallocated=Long.parseLong((String)line.get("unallocated"));
+        if(unallocated>0) needs(bundle,path,bom,orders.demand(factory,bom,unallocated,null),"未分配生产额度对应的");
+        if(work==null) return;
         var executions=jdbc.queryForList("""
                 SELECT id,number,version,target,state,rework_lot_id FROM execution_batch
                 WHERE factory_id=? AND work_order_id=? AND state IN ('PLANNED','RUNNING') ORDER BY number,id LIMIT 31
                 """,factory,work);
         if(executions.size()>30) bundle.truncated=true;
-        long planned=0;
         for(var execution:executions.stream().limit(30).toList()) {
             UUID run=id(execution,"id");
             long target=number(execution,"target");
-            planned=add(planned,target);
             String executionPath="/trace/execution/"+run;
             if(execution.get("rework_lot_id")==null) {
                 needs(bundle,executionPath,bom,orders.demand(factory,bom,target,run),execution.get("number").toString());
@@ -225,10 +213,6 @@ class InvestigationEvidence {
                     bundle.fact("downtime-"+step+"-"+downtime,detail,source,stop);
                 }
             }
-        }
-        var notPlanned=BigInteger.valueOf(pending-planned).subtract(new BigInteger(line.get("available").toString())).max(BigInteger.ZERO);
-        if(!bundle.truncated&&notPlanned.signum()>0) {
-            needs(bundle,path,bom,orders.demand(factory,bom,notPlanned.longValueExact(),null),"尚未排产部分");
         }
     }
 

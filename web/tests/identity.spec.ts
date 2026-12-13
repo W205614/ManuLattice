@@ -81,6 +81,7 @@ test('工厂从空库引导，浏览器创建岗位账号并核对厂级会话�
   await expect(worker.getByRole('alert')).toContainText('请求处理失败')
   await worker.getByRole('button', { name: '重试', exact: true }).click()
   await expect(worker.getByRole('heading', { name: '西厂', exact: true })).toBeVisible()
+  await worker.getByRole('button', { name: '打开导航' }).click()
   await expect(worker.getByRole('link', { name: '成员管理', exact: true })).toBeVisible()
   expect(await worker.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
 

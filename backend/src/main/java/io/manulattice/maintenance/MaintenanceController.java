@@ -201,7 +201,9 @@ public class MaintenanceController {
             var row=task(factory,task);
             version(row,input.version());state(row,"IN_PROGRESS");
             UUID event=UUID.randomUUID();
-            stock.requireReleased(stock.lockLot(factory,input.lotId()));
+            var lot=stock.lockLot(factory,input.lotId());
+            stock.requireReleased(lot);
+            if(lot.receiptLine()==null) throw ApiException.conflict("FINISHED_LOT_NOT_SPARE","订单成品不能作为维修备件领用。");
             stock.post(factory,input.lotId(),input.locationId(),task,event,"MAINTENANCE_SPARE",-amount,0,null);
             jdbc.update("INSERT INTO maintenance_spare(factory_id,id,task_id,lot_id,location_id,quantity) VALUES (?,?,?,?,?,?)",
                     factory,event,task,input.lotId(),input.locationId(),amount);

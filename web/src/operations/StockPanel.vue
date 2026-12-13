@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { states, useOperations } from './useOperations'
 import type { Document } from './useOperations'
 import CatalogSelect from './CatalogSelect.vue'
@@ -22,6 +23,8 @@ interface Lot {
     onHandDelta: string; reservedDelta: string; originDocumentId: string | null }[];
   stateEvents: { previousState: string; resultState: string; documentId: string }[];
 }
+const route = useRoute()
+const router = useRouter()
 const tab = ref<'stock' | 'counts'>(approver && !warehouse ? 'counts' : 'stock')
 const balances = ref<Balance[]>([])
 const counts = ref<Count[]>([])
@@ -40,6 +43,7 @@ const reason = ref('')
 async function reload(next = page.value) {
   const params = new URLSearchParams({ size: '21', offset: String(next * 20) })
   if (tab.value === 'counts') {
+    if (typeof route.query.count === 'string') params.set('id', route.query.count)
     const rows = await read(get => get<Count[]>('/inventory/counts?' + params))
     if (rows) counts.value = rows
   } else {
@@ -100,7 +104,10 @@ async function decide(count: Count, action: 'approve' | 'return') {
   await reload()
 }
 
-onMounted(() => reload())
+watch(() => route.query.count, id => {
+  counts.value = []
+  switchTab(approver && (id || !warehouse) ? 'counts' : 'stock')
+}, { immediate: true })
 </script>
 
 <template>
@@ -110,6 +117,7 @@ onMounted(() => reload())
       <div class="actions">
         <button :aria-pressed="tab === 'stock'" :disabled="pending" @click="switchTab('stock')">库存余额</button>
         <button v-if="warehouse || approver" :aria-pressed="tab === 'counts'" :disabled="pending" @click="switchTab('counts')">盘点单</button>
+        <button v-if="route.query.count" :disabled="pending" @click="router.replace({ query: {} })">返回全部库存记录</button>
         <button :disabled="loading || pending" @click="reload()">刷新</button>
       </div>
     </div>

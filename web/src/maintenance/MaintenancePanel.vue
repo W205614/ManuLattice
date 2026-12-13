@@ -25,7 +25,7 @@ const impact = ref<Impact[]>()
 const page = ref(0)
 const task = reactive({ kind: 'REPAIR' as keyof typeof labels, deviceId: '', description: '', dueDate: '', intervalDays: '' })
 const stop = reactive({ start: '', end: '' })
-const spare = reactive({ lotId: '', locationId: '', quantity: '' })
+const spare = reactive({ balance: '', quantity: '' })
 const note = ref('')
 
 async function load(next = page.value, id = current.value?.id) {
@@ -46,7 +46,7 @@ function select(id?: string, next = page.value) {
   impact.value = undefined
   note.value = ''
   Object.assign(stop, { start: '', end: '' })
-  Object.assign(spare, { lotId: '', locationId: '', quantity: '' })
+  Object.assign(spare, { balance: '', quantity: '' })
   void load(next, id)
 }
 
@@ -58,6 +58,15 @@ async function create() {
 
 async function command(path: string, body: object) {
   if (await submit(base + path, body)) await load()
+}
+
+async function issueSpare(task: Task) {
+  const [lotId, locationId] = spare.balance.split('|')
+  if (await submit(base + '/' + task.id + '/spares', { version: task.version, lotId, locationId, quantity: spare.quantity })) {
+    spare.balance = ''
+    spare.quantity = ''
+    await load()
+  }
 }
 
 async function plan() {
@@ -118,10 +127,10 @@ watch(() => route.query.task, id => {
         </form>
       </template>
       <form v-if="canSpare && current.state === 'IN_PROGRESS'" class="member-form stack"
-        @submit.prevent="command('/' + current.id + '/spares', { version: current.version, ...spare })">
+        @submit.prevent="issueSpare(current)">
         <h4>领用备件</h4>
-        <label>已放行的备件批次 ID<input v-model.trim="spare.lotId" required></label>
-        <label>库位 ID<input v-model.trim="spare.locationId" required></label>
+        <CatalogSelect :key="current.version" v-model="spare.balance" :factory-id="factoryId" path="/inventory/balances"
+          label="备件批次与库位" spare-only required @session-expired="emit('sessionExpired')" />
         <label>用量<input v-model.trim="spare.quantity" pattern="[1-9][0-9]{0,18}" required></label>
         <div><button :disabled="pending">登记备件消耗</button></div>
       </form>

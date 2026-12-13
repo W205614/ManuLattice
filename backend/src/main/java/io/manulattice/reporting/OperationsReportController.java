@@ -30,13 +30,16 @@ public class OperationsReportController {
             WHERE o.factory_id=? AND o.state<>'DRAFT' AND o.due_date BETWEEN ? AND ? AND o.due_date<?
             """;
     private static final String INCOMING="""
-            SELECT id,number,receipt_line_id AS "receiptLineId",approved_at AS "approvedAt",released,quantity
-            FROM incoming_inspection WHERE factory_id=? AND state='APPROVED' AND approved_at>=? AND approved_at<?
+            SELECT i.id,i.number,i.receipt_line_id AS "receiptLineId",i.approved_at AS "approvedAt",
+                   i.released::text,i.quantity::text,m.code AS "materialCode",m.unit
+            FROM incoming_inspection i JOIN material m ON (m.factory_id,m.id)=(i.factory_id,i.material_id)
+            WHERE i.factory_id=? AND i.state='APPROVED' AND i.approved_at>=? AND i.approved_at<?
             """;
     private static final String STOCK="""
-            SELECT b.lot_id AS "lotId",b.location_id AS "locationId",m.code AS "materialCode",m.unit,l.number,(b.on_hand-b.reserved) AS available
+            SELECT b.lot_id AS "lotId",b.location_id AS "locationId",s.code AS "locationCode",m.code AS "materialCode",m.unit,l.number,(b.on_hand-b.reserved) AS available
             FROM stock_lot l JOIN stock_balance b ON (l.factory_id,l.id)=(b.factory_id,b.lot_id)
             JOIN material m ON (l.factory_id,l.material_id)=(m.factory_id,m.id)
+            JOIN stock_location s ON (s.factory_id,s.id)=(b.factory_id,b.location_id)
             WHERE l.factory_id=? AND l.state='RELEASED' AND b.on_hand>b.reserved
             """;
     private static final String DOWNTIME="""
@@ -47,8 +50,10 @@ public class OperationsReportController {
             """;
     private static final String COST="""
             SELECT u.id,u.execution_id AS "executionId",u.lot_id AS "lotId",u.occurred_at AS "occurredAt",
-                  u.quantity,r.currency,r.unit_price AS "unitPrice",u.quantity*r.unit_price AS cost
+                  e.number AS "executionNumber",l.number AS "lotNumber",u.quantity::text,r.currency,
+                  r.unit_price::text AS "unitPrice",(u.quantity*r.unit_price)::text AS cost
             FROM material_usage u JOIN stock_lot l ON (u.factory_id,u.lot_id)=(l.factory_id,l.id)
+            JOIN execution_batch e ON (u.factory_id,u.execution_id)=(e.factory_id,e.id)
             LEFT JOIN goods_receipt_line r ON (l.factory_id,l.receipt_line_id)=(r.factory_id,r.id)
             WHERE u.factory_id=? AND u.occurred_at>=? AND u.occurred_at<?
             """;
@@ -74,9 +79,9 @@ public class OperationsReportController {
                 "delivery",data.require("""
                     SELECT count(*) FILTER (WHERE "shippedOnTime">=quantity)::text AS numerator,count(*)::text AS denominator FROM (
                     """+delivery.sql()+") rows",delivery.args()),
-                "incoming",data.require("""
-                    SELECT coalesce(sum(released),0)::text AS numerator,coalesce(sum(quantity),0)::text AS denominator FROM (
-                    """+incoming.sql()+") rows",incoming.args()),
+                "incoming",jdbc.queryForList("""
+                    SELECT unit,sum(released::bigint)::text AS numerator,sum(quantity::bigint)::text AS denominator FROM (
+                    """+incoming.sql()+") rows GROUP BY unit ORDER BY unit",incoming.args()),
                 "stock",jdbc.queryForList("""
                     SELECT "materialCode",unit,sum(available)::text AS available FROM (
                     """+stock.sql()+"""
@@ -93,7 +98,7 @@ public class OperationsReportController {
                     FROM grouped CROSS JOIN LATERAL unnest(merged) AS r GROUP BY "deviceId","deviceCode" ORDER BY "deviceCode"
                     """,downtime.args()),
                 "cost",jdbc.queryForList("""
-                    SELECT currency,coalesce(sum(cost),0)::text AS cost,count(*) FILTER (WHERE cost IS NULL)::text AS "missingPrices" FROM (
+                    SELECT currency,coalesce(sum(cost::numeric),0)::text AS cost,count(*) FILTER (WHERE cost IS NULL)::text AS "missingPrices" FROM (
                     """+cost.sql()+") rows GROUP BY currency ORDER BY currency NULLS LAST",cost.args()));
     }
 

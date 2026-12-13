@@ -34,6 +34,16 @@ public class ProcessQualityController {
             WHERE q.factory_id=? AND (? OR q.state<>'DRAFT')
             """;
 
+    private static final String EXCEPTION_EVIDENCE = """
+            EXISTS(SELECT 1 FROM execution_step s
+              WHERE (s.factory_id,s.execution_id)=(e.factory_id,e.id) AND (
+                EXISTS(SELECT 1 FROM process_inspection q WHERE (q.factory_id,q.step_id)=(s.factory_id,s.id)
+                   AND q.state='APPROVED' AND NOT q.passed)
+                OR (s.state='RUNNING' AND EXISTS(SELECT 1 FROM device_downtime d
+                   WHERE (d.factory_id,d.device_id)=(s.factory_id,s.actual_device_id) AND d.kind='ACTUAL'
+                     AND (d.ends_at IS NULL OR d.ends_at>s.started_at)))))
+            """;
+
     private final JdbcTemplate jdbc;
     private final BusinessData data;
     private final BusinessCommands commands;
@@ -99,10 +109,27 @@ public class ProcessQualityController {
                              @RequestParam(defaultValue="0") @Min(0) int offset) {
         access.require(factory,UUID.fromString(actor),false,OPERATOR,QUALITY_INSPECTOR,QUALITY_APPROVER);
         return jdbc.queryForList("""
-                SELECT x.id,x.version,x.state,x.reason,e.number AS "executionNumber",e.id AS "executionId"
+                SELECT x.id,x.version,x.state,x.reason,x.submitted_by AS "submittedBy",e.number AS "executionNumber",e.id AS "executionId"
                 FROM execution_exception x JOIN execution_batch e ON (x.factory_id,x.execution_id)=(e.factory_id,e.id)
-                WHERE x.factory_id=? ORDER BY (x.state='APPROVED'),e.number DESC LIMIT 100 OFFSET ?
+                WHERE x.factory_id=? ORDER BY (x.state='PENDING') DESC,e.number DESC,x.id LIMIT 100 OFFSET ?
                 """,factory,offset);
+    }
+
+    @GetMapping("/exception-candidates")
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Object candidates(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,
+                             @RequestParam(required=false) UUID id,@RequestParam(defaultValue="") @Size(max=100) String q,
+                             @RequestParam(defaultValue="0") @Min(0) int offset,@RequestParam(defaultValue="21") @Min(1) @Max(100) int size) {
+        access.require(factory,UUID.fromString(actor),false,OPERATOR,QUALITY_INSPECTOR);
+        return jdbc.queryForList("""
+                SELECT e.id,e.number AS code,w.number AS name
+                FROM execution_batch e JOIN work_order w ON (e.factory_id,e.work_order_id)=(w.factory_id,w.id)
+                WHERE e.factory_id=? AND e.id=coalesce(?,e.id) AND e.state='RUNNING'
+                  AND (strpos(lower(e.number),lower(?))>0 OR strpos(lower(w.number),lower(?))>0)
+                  AND NOT EXISTS(SELECT 1 FROM execution_exception x
+                    WHERE (x.factory_id,x.execution_id)=(e.factory_id,e.id) AND x.state='PENDING')
+                  AND
+                """+EXCEPTION_EVIDENCE+"ORDER BY e.number DESC,e.id LIMIT ? OFFSET ?",factory,id,q.strip(),q.strip(),size,offset);
     }
 
     @PostMapping("/exceptions")
@@ -120,11 +147,35 @@ public class ProcessQualityController {
             UUID id=UUID.randomUUID();
             if(jdbc.update("""
                     INSERT INTO execution_exception(factory_id,id,execution_id,reason,submitted_by)
-                    VALUES (?,?,?,?,?) ON CONFLICT (factory_id,execution_id) DO NOTHING
+                    VALUES (?,?,?,?,?) ON CONFLICT (factory_id,execution_id) WHERE state='PENDING' DO NOTHING
                     """,factory,id,input.executionId(),input.reason().trim(),scope.actor())==0) {
                 throw ApiException.conflict("STATE_CONFLICT","此执行批已有异常结算单。");
             }
             return commands.audit(scope,"EXECUTION_EXCEPTION_REQUESTED",id,1,ApiError.requestId(request),Map.of("executionId",input.executionId()));
+        });
+    }
+
+    @PostMapping("/exceptions/{id}/{action:withdraw|return}")
+    @Transactional
+    public Object dismiss(@AuthenticationPrincipal(expression="username") String actor,@PathVariable UUID factory,@PathVariable UUID id,
+                          @PathVariable String action,@RequestHeader("Idempotency-Key") UUID key,
+                          @Valid @RequestBody Decision input,HttpServletRequest request) {
+        boolean withdraw=action.equals("withdraw");
+        var scope=withdraw?access.require(factory,UUID.fromString(actor),true,OPERATOR,QUALITY_INSPECTOR)
+                :access.require(factory,UUID.fromString(actor),true,QUALITY_APPROVER);
+        return commands.once(scope,action+"-execution-exception",key,List.of(id,input.version()),()->{
+            UUID execution=id(data.require("SELECT execution_id FROM execution_exception WHERE factory_id=? AND id=?",factory,id),"execution_id");
+            runs.lockRun(factory,execution);
+            var row=data.require("SELECT * FROM execution_exception WHERE factory_id=? AND id=? FOR UPDATE",factory,id);
+            version(row,input.version());state(row,"PENDING");
+            if(withdraw) {
+                if(!scope.actor().equals(row.get("submitted_by"))) throw ApiException.forbidden();
+            } else otherActor(scope.actor(),row.get("submitted_by"));
+            jdbc.update("""
+                    UPDATE execution_exception SET state=?,decided_by=?,version=version+1 WHERE factory_id=? AND id=?
+                    """,withdraw?"CANCELLED":"RETURNED",withdraw?null:scope.actor(),factory,id);
+            return commands.audit(scope,withdraw?"EXECUTION_EXCEPTION_WITHDRAWN":"EXECUTION_EXCEPTION_RETURNED",id,input.version()+1,
+                    ApiError.requestId(request),Map.of("executionId",execution));
         });
     }
 
@@ -171,15 +222,8 @@ public class ProcessQualityController {
     }
 
     private boolean hasExceptionEvidence(UUID factory,UUID run) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM execution_step s
-                  WHERE s.factory_id=? AND s.execution_id=? AND (
-                    EXISTS(SELECT 1 FROM process_inspection q WHERE (q.factory_id,q.step_id)=(s.factory_id,s.id)
-                       AND q.state='APPROVED' AND NOT q.passed)
-                    OR (s.state='RUNNING' AND EXISTS(SELECT 1 FROM device_downtime d
-                       WHERE (d.factory_id,d.device_id)=(s.factory_id,s.actual_device_id) AND d.kind='ACTUAL'
-                         AND (d.ends_at IS NULL OR d.ends_at>s.started_at)))))
-                """,Boolean.class,factory,run));
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT "+EXCEPTION_EVIDENCE+"FROM execution_batch e WHERE e.factory_id=? AND e.id=?",
+                Boolean.class,factory,run));
     }
 
     private Map<String,Object> lockReport(UUID factory,UUID id) {

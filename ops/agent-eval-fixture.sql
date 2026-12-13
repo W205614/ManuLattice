@@ -5,7 +5,7 @@ SELECT f.id AS factory, a.id AS actor FROM factory f JOIN factory_membership m O
 JOIN account a ON a.id=m.account_id WHERE f.code='manufacture' AND a.username='manufacture-admin' \gset
 
 CREATE FUNCTION pg_temp.eval_id(name text) RETURNS uuid LANGUAGE sql IMMUTABLE
-AS $$ SELECT md5('manulattice-agent-eval-v1:' || name)::uuid $$;
+AS $$ SELECT md5('manulattice-agent-eval-v2:' || name)::uuid $$;
 
 INSERT INTO membership_role(factory_id, account_id, subject_type, role_code)
 SELECT :'factory', :'actor', 'INTERNAL', role FROM unnest(ARRAY['QUALITY_INSPECTOR','PLANNER']) role
@@ -56,6 +56,9 @@ SELECT * FROM (VALUES
     ('shortage','product','PARTIAL',100,60,5),('downtime','stocked-product','CONFIRMED',10,0,5),
     ('combined','product','CONFIRMED',30,0,5),('overdue','product','CONFIRMED',6,0,-5),
     ('shipped','product','SHIPPED',40,40,-5),('draft','product','DRAFT',12,0,5),
+    ('awaiting','product','CONFIRMED',40,0,5),('isolated','product','CONFIRMED',40,0,5),
+    ('scrapped','product','CONFIRMED',40,0,5),('split','product','PARTIAL',20,20,-5),
+    ('closed','product','CLOSED',13,8,-5),
     ('large','product','PARTIAL',102,51,5)) orders(label,product,state,quantity,shipped,due_offset);
 INSERT INTO sales_order(factory_id,id,customer_id,number,due_date,state)
 SELECT :'factory',pg_temp.eval_id('order-'||label),pg_temp.eval_id('customer'),'EVAL-SO-'||upper(label),
@@ -65,22 +68,31 @@ INSERT INTO sales_line(factory_id,id,order_id,material_id,quantity,shipped,bom_i
 SELECT :'factory',pg_temp.eval_id('line-'||label),pg_temp.eval_id('order-'||label),pg_temp.eval_id(product),quantity,shipped,
        CASE WHEN state<>'DRAFT' THEN pg_temp.eval_id('bom-'||product) END
 FROM eval_orders;
+INSERT INTO sales_line(factory_id,id,order_id,material_id,quantity,bom_id)
+VALUES (:'factory',pg_temp.eval_id('line-split-open'),pg_temp.eval_id('order-split'),pg_temp.eval_id('stocked-product'),5,
+        pg_temp.eval_id('bom-stocked-product'));
+UPDATE sales_line SET close_reason='客户同意短交' WHERE factory_id=:'factory' AND id=pg_temp.eval_id('line-closed');
 INSERT INTO work_order(factory_id,id,sales_line_id,material_id,bom_id,route_id,target,allocated,state)
 SELECT :'factory',pg_temp.eval_id('work-'||label),pg_temp.eval_id('line-'||label),pg_temp.eval_id(product),
-       pg_temp.eval_id('bom-'||product),pg_temp.eval_id('route-'||product),quantity,quantity,
-       CASE WHEN label='shipped' THEN 'CLOSED' ELSE 'RELEASED' END
-FROM eval_orders WHERE label IN ('shortage','downtime','combined','shipped','large');
+       pg_temp.eval_id('bom-'||product),pg_temp.eval_id('route-'||product),quantity,
+       CASE WHEN label='scrapped' THEN 0 WHEN label IN ('shortage','closed') THEN shipped ELSE quantity END,
+       CASE WHEN label IN ('shipped','split','closed') THEN 'CLOSED' WHEN label IN ('combined','downtime') THEN 'RELEASED' ELSE 'RUNNING' END
+FROM eval_orders WHERE label NOT IN ('overdue','draft');
 INSERT INTO execution_batch(factory_id,id,work_order_id,target,number,state,produced,released_quota,settlement_reason)
 SELECT :'factory',pg_temp.eval_id('run-'||label),pg_temp.eval_id('work-'||label),target,'EVAL-RUN-'||upper(label),state,
-       produced,produced,CASE WHEN state='FINISHED' THEN '合成验收' END
+       produced,CASE WHEN label='scrapped' THEN produced ELSE 0 END,CASE WHEN state='FINISHED' THEN '合成验收' END
 FROM (VALUES ('shortage',60,'FINISHED',60),('shipped',40,'FINISHED',40),('large',102,'FINISHED',102),
+             ('awaiting',40,'FINISHED',40),('isolated',40,'FINISHED',40),('scrapped',40,'FINISHED',40),
+             ('split',20,'FINISHED',20),('closed',8,'FINISHED',8),
              ('downtime',10,'PLANNED',0),('combined',30,'PLANNED',0)) batch(label,target,state,produced);
 INSERT INTO stock_lot(factory_id,id,number,material_id,execution_id,state)
-SELECT :'factory',pg_temp.eval_id('output-'||label),'EVAL-OUT-'||upper(label),pg_temp.eval_id('product'),pg_temp.eval_id('run-'||label),'RELEASED'
-FROM unnest(ARRAY['shortage','shipped','large']) label;
+SELECT :'factory',pg_temp.eval_id('output-'||label),'EVAL-OUT-'||upper(label),pg_temp.eval_id('product'),pg_temp.eval_id('run-'||label),
+       CASE label WHEN 'awaiting' THEN 'PENDING_INSPECTION' WHEN 'isolated' THEN 'ISOLATED' WHEN 'scrapped' THEN 'SCRAPPED' ELSE 'RELEASED' END
+FROM unnest(ARRAY['shortage','shipped','large','awaiting','isolated','scrapped','split','closed']) label;
 INSERT INTO stock_balance(factory_id,lot_id,location_id,on_hand)
 SELECT :'factory',pg_temp.eval_id('output-'||label),pg_temp.eval_id('location'),quantity
-FROM (VALUES ('shortage',0),('shipped',0),('large',51)) stock(label,quantity);
+FROM (VALUES ('shortage',0),('shipped',0),('large',51),('awaiting',40),('isolated',40),('scrapped',0),
+             ('split',0),('closed',0)) stock(label,quantity);
 INSERT INTO stock_reservation(factory_id,id,lot_id,location_id,demand_id,quantity,execution_id,issued)
 VALUES (:'factory',pg_temp.eval_id('reservation'),pg_temp.eval_id('released'),pg_temp.eval_id('location'),
         pg_temp.eval_id('line-shipped'),40,pg_temp.eval_id('run-shipped'),40);
@@ -91,7 +103,7 @@ INSERT INTO material_usage(factory_id,id,execution_id,issue_id,lot_id,quantity)
 VALUES (:'factory',pg_temp.eval_id('usage'),pg_temp.eval_id('run-shipped'),pg_temp.eval_id('issue'),pg_temp.eval_id('released'),40);
 
 CREATE TEMP TABLE eval_shipments ON COMMIT DROP AS
-SELECT * FROM (VALUES ('shortage',1,60),('shipped',1,25),('shipped',2,15)) ship(label,serial,quantity)
+SELECT * FROM (VALUES ('shortage',1,60),('shipped',1,25),('shipped',2,15),('split',1,20),('closed',1,8)) ship(label,serial,quantity)
 UNION ALL SELECT 'large',serial,1 FROM generate_series(1,51) serial;
 INSERT INTO shipment(factory_id,id,order_line_id,number)
 SELECT :'factory',pg_temp.eval_id('ship-'||label||'-'||serial),pg_temp.eval_id('line-'||label),'EVAL-SHIP-'||upper(label)||'-'||serial

@@ -94,8 +94,8 @@ test('采购 110 件、来料复检、供应商附件权限和 100/110 报表', 
   await buyer.getByRole('button', { name: '保存采购申请' }).click()
   await buyer.getByRole('button', { name: '提交采购审批' }).click()
   await expect(buyer.getByRole('heading', { name: /^PR-.*待审批$/ })).toBeVisible()
-  await moduleLink(purchaserApproval, '采购申请').click()
-  await purchaserApproval.getByRole('button', { name: /^查看PR-/ }).click()
+  await purchaserApproval.goto('/factories/' + factory)
+  await purchaserApproval.getByRole('list', { name: '待办与异常' }).getByRole('link', { name: /待审批采购/ }).click()
   await expect(purchaserApproval.getByRole('cell', { name: '110', exact: true })).toBeVisible()
   await purchaserApproval.getByRole('button', { name: '批准采购申请' }).click()
   await expect(purchaserApproval.getByRole('heading', { name: /^PR-.*已批准$/ })).toBeVisible()
@@ -190,6 +190,7 @@ test('采购 110 件、来料复检、供应商附件权限和 100/110 报表', 
   const remaining = await (await warehouse.request.get(queuePath)).json()
   expect(remaining.items.map((item: { number: string }) => item.number)).toEqual([secondOrderNumber])
   await inspect(entry, qualityApproval, 'STAGE2-LOT-B', '40', '10')
+  await qualityApproval.screenshot({ path: test.info().outputPath('incoming-inspection.png'), fullPage: true })
 
   await moduleLink(warehouse, '库存').click()
   const stock = warehouse.locator('[aria-label="库存余额"] table')
@@ -201,7 +202,16 @@ test('采购 110 件、来料复检、供应商附件权限和 100/110 报表', 
   expect(quantities.reduce((sum, count) => sum + Number(count), 0)).toBe(100)
   const inventoryPath = '/api/v1/factories/' + factory + '/inventory'
   const bins = await (await warehouse.request.get(inventoryPath + '/balances?state=RELEASED')).json() as
-    { lotId: string; lotNumber: string }[]
+    { lotId: string; lotNumber: string; version: number; onHand: string; locationId: string }[]
+  const bin = bins[0]!
+  const count = await create(warehouse, '/inventory/counts', {
+    lotId: bin.lotId, locationId: bin.locationId, version: bin.version, observed: bin.onHand,
+  })
+  const countReviewer = await worker('stage2-count-review', 'INVENTORY_APPROVER')
+  await countReviewer.getByRole('list', { name: '待办与异常' }).getByRole('link', { name: /待审批盘点/ }).click()
+  await expect(countReviewer).toHaveURL(new RegExp('count=' + count.id))
+  await countReviewer.getByRole('button', { name: '批准盘点' }).click()
+  await expect(countReviewer.getByLabel('盘点单', { exact: true })).toContainText('已批准')
   await released.filter({ hasText: bins[0]!.lotNumber }).getByRole('button', { name: '查看流水' }).click()
   await expect(warehouse.getByLabel('库存流水')).toBeVisible()
   await warehouse.route(url => url.pathname === inventoryPath + '/lots/' + bins[1]!.lotId,
@@ -235,7 +245,9 @@ test('采购 110 件、来料复检、供应商附件权限和 100/110 报表', 
   const disposition = (await (await entry.request.get(qualityPath + '/' + held.id)).json()).dispositions[0].id
 
   await moduleLink(entry, '供应商整改').click()
-  await entry.getByLabel('来料批次 ID').fill(held.id)
+  await entry.getByLabel('搜索来料批次').fill(held.number)
+  await entry.getByRole('button', { name: '查询来料批次' }).click()
+  await entry.getByRole('combobox', { name: '来料批次', exact: true }).selectOption(held.id)
   await entry.getByLabel('标题', { exact: true }).fill('钢坯质量整改')
   await entry.getByLabel('发给供应商的问题').fill('请说明表面缺陷的原因和纠正措施')
   await entry.getByRole('button', { name: '保存整改草稿' }).click()
@@ -280,7 +292,7 @@ test('采购 110 件、来料复检、供应商附件权限和 100/110 报表', 
   await moduleLink(qualityApproval, '供应商整改').click()
   await qualityApproval.getByRole('button', { name: /钢坯质量整改/ }).click()
   await qualityApproval.getByLabel('复核说明').fill('以原批复检结果结案')
-  await qualityApproval.getByLabel('已批准处置单 ID').fill(disposition)
+  await qualityApproval.getByLabel('已批准处置单').selectOption(disposition)
   await qualityApproval.getByRole('button', { name: '结案', exact: true }).click()
   await expect(qualityApproval.getByRole('button', { name: /钢坯质量整改 · 已关闭/ })).toBeVisible()
   await moduleLink(analyst, '运营报表').click()
@@ -288,4 +300,9 @@ test('采购 110 件、来料复检、供应商附件权限和 100/110 报表', 
   await analyst.getByRole('button', { name: '查看来料检验明细' }).click()
   await expect(analyst.getByRole('heading', { name: '来料一次合格明细' })).toBeVisible()
   await expect(analyst.getByRole('cell', { name: /^IQC-/ })).toHaveCount(2)
+  await analyst.getByLabel('开始日期').fill('2000-01-01')
+  await analyst.getByRole('button', { name: '查询报表' }).click()
+  await expect(analyst.getByRole('alert')).toContainText('366')
+  await expect(analyst.getByText(/100 \/ 110/)).toHaveCount(0)
+  await expect(analyst.getByRole('heading', { name: '来料一次合格明细' })).toHaveCount(0)
 })

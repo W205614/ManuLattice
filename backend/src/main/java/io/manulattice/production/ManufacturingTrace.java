@@ -95,16 +95,30 @@ public class ManufacturingTrace {
                         JOIN material m ON (b.factory_id,b.material_id)=(m.factory_id,m.id)
                         JOIN scope ON scope.factory_id=l.factory_id
                         WHERE k.kind='shipmentLine'
+                ), candidates AS (
+                    SELECT kind,id,number,state,quantity,related_id AS "relatedId",unit,"sourceQuantity","producedQuantity",version
+                    FROM display ORDER BY kind,number,id LIMIT ? OFFSET ?
+                ), page AS (
+                    SELECT * FROM candidates ORDER BY kind,number,id LIMIT ?
+                ), links AS (
+                    SELECT d.source_kind,d.source_id,
+                           string_agg(t.kind||':'||t.id::text,',' ORDER BY t.kind,t.number,t.id) AS targets
+                    FROM directed d JOIN page s ON (d.source_kind,d.source_id)=(s.kind,s.id)
+                    JOIN page t ON (d.dest_kind,d.dest_id)=(t.kind,t.id)
+                    GROUP BY d.source_kind,d.source_id
                 )
-                SELECT kind,id,number,state,quantity,related_id AS "relatedId",unit,"sourceQuantity","producedQuantity",version
-                FROM display ORDER BY kind,number,id LIMIT ? OFFSET ?
-                """,factory,forward,target.name(),id,size+1,offset);
-        boolean more=nodes.size()>size;
-        var page=nodes.subList(0,Math.min(size,nodes.size()));
-        for(var node:page) {
+                SELECT p.*,l.targets,(SELECT count(*)>? FROM candidates) AS more
+                FROM page p LEFT JOIN links l ON (p.kind,p.id)=(l.source_kind,l.source_id)
+                ORDER BY p.kind,p.number,p.id
+                """,factory,forward,target.name(),id,size+1,offset,size,size);
+        boolean more=!nodes.isEmpty() && Boolean.TRUE.equals(nodes.getFirst().get("more"));
+        for(var node:nodes) {
+            node.remove("more");
+            String targets=(String)node.remove("targets");
+            node.put("targets",targets==null?List.of():List.of(targets.split(",")));
             if("execution".equals(node.get("kind"))) attachExecution(factory,node);
         }
-        return Map.of("targetType",target.name(),"targetId",id,"targetNumber",root.get("number"),"forward",forward,"nodes",page,"hasMore",more);
+        return Map.of("targetType",target.name(),"targetId",id,"targetNumber",root.get("number"),"forward",forward,"nodes",nodes,"hasMore",more);
     }
 
     List<Impact> recallImpact(UUID factory, UUID source) {

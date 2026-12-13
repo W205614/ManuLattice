@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import type { Action } from '../types'
+import CatalogSelect from '../operations/CatalogSelect.vue'
 import { factoryPath } from '../api'
 import { states, useOperations } from '../operations/useOperations'
 
@@ -12,7 +13,9 @@ const base = '/supplier-corrections'
 const internal = computed(() => !props.actions.includes('CORRECTION_REPLY'))
 const entry = computed(() => props.actions.includes('CORRECTION_ENTRY'))
 const review = computed(() => props.actions.includes('CORRECTION_REVIEW'))
-interface Correction { id: string; title: string; problem?: string; reply?: string; review?: string; state: string; version: number;
+const kinds = { REINSPECT: '复检', SCRAP: '报废', RETURN_SUPPLIER: '退供', REWORK: '返工' }
+interface Correction { approvedDispositions?: { id: string; number: string; kind: keyof typeof kinds; quantity: string; reason: string }[]
+  id: string; title: string; problem?: string; reply?: string; review?: string; state: string; version: number;
   attachments?: { id: string; name: string; size: number; sha256: string }[] }
 const rows = ref<Correction[]>([])
 const item = ref<Correction>()
@@ -86,7 +89,8 @@ onMounted(() => void load())
     <p v-if="result" class="notice success" role="status">{{ result }}</p>
     <form v-if="entry" class="member-form stack" @submit.prevent="create">
       <h3>发起整改</h3>
-      <label>来料批次 ID<input v-model.trim="lotId" required></label>
+      <CatalogSelect v-model="lotId" label="来料批次" :factory-id="factoryId" path="/supplier-corrections/lots"
+        required @session-expired="emit('sessionExpired')" />
       <label>标题<input v-model.trim="title" maxlength="100" required></label>
       <label>发给供应商的问题<textarea v-model.trim="description" maxlength="2000" required></textarea></label>
       <div><button type="submit" :disabled="pending">保存整改草稿</button></div>
@@ -111,7 +115,11 @@ onMounted(() => void load())
       </form>
       <form v-if="review && item.state === 'AWAITING_REVIEW'" class="member-form stack" @submit.prevent="transition('close')">
         <label>复核说明<textarea v-model.trim="text" maxlength="2000" required></textarea></label>
-        <label>已批准处置单 ID<input v-model.trim="disposition" required></label>
+        <label>已批准处置单<select v-model="disposition" required>
+          <option value="" disabled>选择该批次的处置记录</option>
+          <option v-for="d in item.approvedDispositions" :key="d.id" :value="d.id">{{ d.number }} · {{ kinds[d.kind] }} · {{ d.quantity }} · {{ d.reason }}</option>
+        </select></label>
+        <p v-if="!item.approvedDispositions?.length" class="notice">请先完成该批次的处置审批，再重新打开整改单结案。</p>
         <div class="actions"><button type="submit" :disabled="pending">结案</button>
           <button type="button" :disabled="pending || !text" @click="transition('return')">退回供应商</button></div>
       </form>

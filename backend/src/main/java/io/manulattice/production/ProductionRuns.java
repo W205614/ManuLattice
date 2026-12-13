@@ -16,10 +16,11 @@ import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
-class ProductionRuns {
+public class ProductionRuns {
     private static final String WORKS = """
             SELECT w.id,w.number,w.state,w.version,w.target::text,w.allocated::text,w.sales_line_id AS "salesLineId",
                 m.code AS "materialCode",b.revision AS "bomRevision",p.revision AS "routeRevision"
@@ -131,6 +132,7 @@ class ProductionRuns {
         String reason=input.reason()==null?"":input.reason().trim();
         return commands.once(scope,"finish-execution-batch",key,List.of(run,input.version(),input.locationId(),reason),()->{
             var locked=lockRun(factory,run); version(locked.run(),input.version()); state(locked.run(),"RUNNING");
+            requireNoPendingException(factory,run);
             var steps=jdbc.queryForList("SELECT * FROM execution_step WHERE factory_id=? AND execution_id=? ORDER BY position FOR UPDATE",factory,run);
             if(steps.stream().anyMatch(step->!"DONE".equals(step.get("state")))||hasOpenMaterial(factory,run)) {
                 throw ApiException.conflict("EXECUTION_NOT_SETTLED","请先完成工序、释放剩余预留并退清未耗物料。");
@@ -209,6 +211,26 @@ class ProductionRuns {
 
     void freeCapacity(UUID factory,UUID work,long amount) {
         jdbc.update("UPDATE work_order SET allocated=allocated-?,version=version+1 WHERE factory_id=? AND id=?",amount,factory,work);
+    }
+
+    @Transactional(propagation=Propagation.MANDATORY)
+    public UUID lockOutputWork(UUID factory,UUID execution) {
+        return lockRun(factory,execution).workId();
+    }
+
+    @Transactional(propagation=Propagation.MANDATORY)
+    public void releaseOutput(UUID factory,UUID work,UUID execution,long amount) {
+        freeCapacity(factory,work,amount);
+        jdbc.update("UPDATE execution_batch SET released_quota=released_quota+?,version=version+1 WHERE factory_id=? AND id=?",
+                amount,factory,execution);
+    }
+
+    void requireNoPendingException(UUID factory,UUID run) {
+        if(Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM execution_exception WHERE factory_id=? AND execution_id=? AND state='PENDING')
+                """,Boolean.class,factory,run))) {
+            throw ApiException.conflict("EXECUTION_EXCEPTION_PENDING","异常结算待审批，请先撤回申请或由质量审批人退回后再复工。");
+        }
     }
 
     void releaseReservations(UUID factory,UUID run) {

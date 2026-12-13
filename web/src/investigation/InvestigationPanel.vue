@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { ApiFailure, errorMessage, factoryPath, write } from '../api'
+import { ApiFailure, errorMessage, factoryPath, request, write } from '../api'
 import type { Action } from '../types'
 
 const props = defineProps<{ factoryId: string; actions: Action[] }>()
@@ -11,8 +11,13 @@ const scenarios = { QUALITY: '质量异常调查', DELIVERY: '交期风险解释
 type Scenario = keyof typeof scenarios
 const can = computed(() => (Object.keys(scenarios) as Scenario[]).filter(kind =>
   props.actions.includes(kind === 'QUALITY' ? 'QUALITY_INVESTIGATION' : 'DELIVERY_INVESTIGATION')))
-const scenario = ref<Scenario>(can.value.find(kind => kind === route.query.scenario) ?? can.value[0] ?? 'QUALITY')
-const id = ref(typeof route.query.target === 'string' ? route.query.target : '')
+const scenario = ref<Scenario>(can.value[0]!)
+const reference = ref('')
+const isId = computed(() => /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(reference.value))
+interface OrderLine { id: string; materialCode: string; quantity: string; shipped: string; closeReason?: string }
+const lines = ref<OrderLine[]>([])
+const lineId = ref('')
+const lookupOrder = computed(() => scenario.value === 'DELIVERY' && !isId.value && !lines.value.length)
 type Status = 'COMPLETED' | 'STALE' | 'UNAVAILABLE' | 'BUSY' | 'TIMEOUT' | 'INVALID_MODEL' | 'INSUFFICIENT_EVIDENCE'
 interface Source { sourceId: string; version: string; excerpt: string; path: string }
 interface Note { text: string; references: { sourceId: string; excerpt: string }[] }
@@ -33,16 +38,58 @@ const problem = ref('')
 const loading = ref(false)
 const selected = computed(() => new Map(result.value?.sources.map((source, index) => [source.sourceId, index + 1])))
 
+watch(scenario, () => { reference.value = '' }, { flush: 'sync' })
+watch([scenario, reference], () => { lines.value = []; lineId.value = '' }, { flush: 'sync' })
+watch([scenario, reference, lineId], () => { result.value = undefined; problem.value = '' })
+watch([() => route.query.scenario, () => route.query.target], ([kind, target]) => {
+  scenario.value = can.value.find(value => value === kind) ?? can.value[0]!
+  reference.value = typeof target === 'string' ? target : ''
+}, { immediate: true })
+
+function businessPage(path: string) {
+  const [resource, id, subId] = path.slice(1).split('/')
+  const base = factoryPath(props.factoryId)
+  if (resource === 'sales-orders' && props.actions.includes('SALES_VIEW')) return base + '/sales?order=' + id
+  if (resource === 'trace' && subId && props.actions.includes('TRACE')) return base + '/trace?type=' + id + '&id=' + subId.replace('?', '&')
+  if (resource === 'inspections' && props.actions.some(action => action === 'IQC_ENTRY' || action === 'IQC_APPROVAL'))
+    return base + '/iqc?inspection=' + id
+  if (resource === 'lot-quality' && props.actions.some(action => action === 'QUALITY_ENTRY' || action === 'QUALITY_APPROVAL'))
+    return base + '/lot-quality?lot=' + id
+  return '/api/v1' + base + path
+}
+
 async function investigate() {
+  const kind = scenario.value
+  const target = reference.value
+  const current = () => kind === scenario.value && target === reference.value
+  const base = factoryPath(props.factoryId)
   loading.value = true
   problem.value = ''
   result.value = undefined
   try {
-    result.value = await write<Result>(factoryPath(props.factoryId) + '/investigations', 'POST',
-      { scenario: scenario.value, targetId: id.value })
+    const query = new URLSearchParams({ number: target, size: '1' })
+    if (lookupOrder.value) {
+      const [order] = await request<{ id: string }[]>(base + '/sales-orders?' + query)
+      if (!current()) return
+      if (!order) {
+        problem.value = '未找到该客户订单，请核对完整订单号。'
+        return
+      }
+      const detail = await request<{ lines: OrderLine[] }>(base + '/sales-orders/' + order.id)
+      if (current()) lines.value = detail.lines
+      return
+    }
+    let targetId = isId.value ? target : lineId.value
+    if (kind === 'QUALITY' && !isId.value) {
+      const lot = await request<{ targetId: string }>(base + '/trace/lot?' + query)
+      if (!current()) return
+      targetId = lot.targetId
+    }
+    const response = await write<Result>(base + '/investigations', 'POST', { scenario: kind, targetId })
+    if (current()) result.value = response
   } catch (error) {
     if (error instanceof ApiFailure && error.status === 401) emit('sessionExpired')
-    problem.value = errorMessage(error)
+    if (current()) problem.value = errorMessage(error)
   } finally {
     loading.value = false
   }
@@ -52,10 +99,21 @@ async function investigate() {
 <template>
   <section class="panel stack">
     <h2>调查助手</h2>
+    <p>按当前工厂权限核对业务事实和来源。模型仅提供核实建议，放行、补料和排产仍由对应岗位办理。</p>
     <form class="form-fields" @submit.prevent="investigate">
-      <label>场景<select v-model="scenario"><option v-for="kind in can" :key="kind" :value="kind">{{ scenarios[kind] }}</option></select></label>
-      <label>{{ scenario === 'QUALITY' ? '批次 ID' : '订单行 ID' }}<input v-model.trim="id" required maxlength="36"></label>
-      <button type="submit" :disabled="loading">发起调查</button>
+      <label>场景<select v-model="scenario" :disabled="loading"><option v-for="kind in can" :key="kind" :value="kind">{{ scenarios[kind] }}</option></select></label>
+      <label>{{ scenario === 'QUALITY' ? '批号或批次 ID' : '客户订单号或订单行 ID' }}
+        <input v-model.trim="reference" required maxlength="100" :disabled="loading" placeholder="输入完整编号或扫描">
+      </label>
+      <label v-if="lines.length">订单行
+        <select v-model="lineId" required :disabled="loading">
+          <option disabled value="">选择订单行</option>
+          <option v-for="(line, index) in lines" :key="line.id" :value="line.id">
+            {{ index + 1 }} · {{ line.materialCode }} · 订购 {{ line.quantity }} · 已发 {{ line.shipped }}{{ line.closeReason ? ' · 短交关闭' : '' }}
+          </option>
+        </select>
+      </label>
+      <button type="submit" class="primary" :disabled="loading">{{ lookupOrder ? '查找订单行' : '发起调查' }}</button>
     </form>
     <p v-if="loading" role="status">正在整理证据和核对引用…</p>
     <p v-if="problem" class="notice error" role="alert">{{ problem }}</p>
@@ -80,7 +138,7 @@ async function investigate() {
         <h3>引用与版本</h3>
         <ol><li v-for="(source, index) in result.sources" :id="'investigation-source-' + (index + 1)" :key="source.sourceId">
           {{ source.excerpt }}
-          <p>版本 {{ source.version }} · <a :href="'/api/v1' + factoryPath(factoryId) + source.path" target="_blank" rel="noopener">查看授权业务记录</a></p>
+          <p>版本 {{ source.version }} · <a :href="businessPage(source.path)" target="_blank" rel="noopener">查看授权业务记录</a></p>
         </li></ol>
       </template>
     </template>

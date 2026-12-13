@@ -36,13 +36,45 @@ public class OrderFulfillment {
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public List<Map<String,Object>> orders(UUID factory, UUID actor, int offset,int size) {
+    public List<Map<String,Object>> orders(UUID factory, UUID actor, String number, int offset,int size) {
         access.require(factory,actor,false,SALES,PLANNER,PURCHASER,WAREHOUSE);
         return jdbc.queryForList("""
                 SELECT s.id,s.number,s.state,s.version,s.due_date AS "dueDate",c.name AS "customerName"
                 FROM sales_order s JOIN customer c ON (s.factory_id,s.customer_id)=(c.factory_id,c.id)
-                WHERE s.factory_id=? ORDER BY s.created_at DESC,s.id LIMIT ? OFFSET ?
-                """,factory,size,offset);
+                WHERE s.factory_id=? AND (?::text IS NULL OR s.number=?) ORDER BY s.created_at DESC,s.id LIMIT ? OFFSET ?
+                """,factory,number,number,size,offset);
+    }
+
+    // 完工待验和隔离成品仍占工单额度，只有已结算的损失才释放补产需求。
+    private static final String SALES_LINE_FIELDS = """
+            l.id,l.material_id AS "materialId",m.code AS "materialCode",l.quantity::text,l.shipped::text,
+                l.version,l.bom_id AS "bomId",b.revision AS "bomRevision",l.close_reason AS "closeReason",
+                l.demand_at AS "demandAt",w.id AS "workId",
+                (CASE WHEN l.close_reason IS NULL THEN l.quantity-l.shipped ELSE 0 END)::text AS pending,
+                (CASE WHEN l.close_reason IS NOT NULL THEN l.quantity-l.shipped ELSE 0 END)::text AS shortfall,
+                (CASE WHEN l.close_reason IS NULL AND l.shipped<l.quantity THEN l.quantity-coalesce(w.allocated,0) ELSE 0 END)::text AS unallocated,
+                stock.available,stock.awaiting,stock.isolated
+            FROM sales_line l JOIN material m ON (l.factory_id,l.material_id)=(m.factory_id,m.id)
+            LEFT JOIN bill_of_materials b ON (l.factory_id,l.bom_id)=(b.factory_id,b.id)
+            LEFT JOIN work_order w ON (l.factory_id,l.id)=(w.factory_id,w.sales_line_id)
+            CROSS JOIN LATERAL (
+                SELECT coalesce(sum(s.on_hand-s.reserved) FILTER (WHERE lot.state='RELEASED'),0)::text AS available,
+                       coalesce(sum(s.on_hand) FILTER (WHERE lot.state='PENDING_INSPECTION'),0)::text AS awaiting,
+                       coalesce(sum(s.on_hand) FILTER (WHERE lot.state='ISOLATED'),0)::text AS isolated
+                FROM execution_batch e JOIN stock_lot lot ON (e.factory_id,e.id)=(lot.factory_id,lot.execution_id)
+                JOIN stock_balance s ON (lot.factory_id,lot.id)=(s.factory_id,s.lot_id)
+                WHERE e.factory_id=l.factory_id AND e.work_order_id=w.id
+            ) stock
+            """;
+
+    public Map<String,Object> deliveryLine(UUID factory, UUID line) {
+        return data.require("""
+                SELECT l.order_id,o.number,o.due_date,o.state,o.version AS order_version,f.time_zone,
+                """+SALES_LINE_FIELDS+"""
+                JOIN sales_order o ON (l.factory_id,l.order_id)=(o.factory_id,o.id)
+                JOIN factory f ON l.factory_id=f.id
+                WHERE l.factory_id=? AND l.id=?
+                """,factory,line);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -53,17 +85,9 @@ public class OrderFulfillment {
                     c.name AS "customerName" FROM sales_order s JOIN customer c ON (s.factory_id,s.customer_id)=(c.factory_id,c.id)
                 WHERE s.factory_id=? AND s.id=?
                 """,factory,order);
-        var lines = jdbc.queryForList("""
-                SELECT l.id,l.material_id AS "materialId",m.code AS "materialCode",l.quantity::text,l.shipped::text,
-                    l.version,l.bom_id AS "bomId",b.revision AS "bomRevision",l.close_reason AS "closeReason",
-                    l.demand_at AS "demandAt",w.id AS "workId",(l.quantity-coalesce(w.allocated,0))::text AS "unallocated"
-                FROM sales_line l JOIN material m ON (l.factory_id,l.material_id)=(m.factory_id,m.id)
-                LEFT JOIN bill_of_materials b ON (l.factory_id,l.bom_id)=(b.factory_id,b.id)
-                LEFT JOIN work_order w ON (l.factory_id,l.id)=(w.factory_id,w.sales_line_id)
-                WHERE l.factory_id=? AND l.order_id=? ORDER BY m.code,l.id
-                """,factory,order);
+        var lines = jdbc.queryForList("SELECT "+SALES_LINE_FIELDS+"WHERE l.factory_id=? AND l.order_id=? ORDER BY m.code,l.id",factory,order);
         for (var line : lines) {
-            if (line.get("bomId") != null) {
+            if (line.get("bomId") != null && !"0".equals(line.get("pending"))) {
                 line.put("demand", demand(factory,id(line,"bomId"),Long.parseLong((String)line.get("unallocated")),null));
             }
         }

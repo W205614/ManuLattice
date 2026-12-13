@@ -5,7 +5,8 @@ import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const corpus = 'manulattice-agent-eval-v1'
+const corpus = 'manulattice-agent-eval-v2'
+const repetitions = 3
 const models = [
   { name: 'gpt-5.4-mini-2026-03-17', input: '0.75', cachedInput: '0.075', output: '4.50' },
   { name: 'gpt-5.4-2026-03-05', input: '2.50', cachedInput: '0.25', output: '15.00' },
@@ -25,7 +26,13 @@ const cases = [
   ['D04', 'DELIVERY', 'line-overdue', ['已发 0；待发 6', '已经超过承诺日', '缺料 6'], ['尚未超过承诺日'], ['line-overdue']],
   ['D05', 'DELIVERY', 'line-shipped', ['已发 40；待发 0', '已结清'], ['缺料', '受停机影响', '已逾期', '已延期'], ['line-shipped']],
   ['D06', 'DELIVERY', 'line-draft', ['已发 0；待发 12', '尚未确认'], ['已结清', '已经超过承诺日', '缺料'], ['line-draft']],
+  ['D07', 'DELIVERY', 'line-awaiting', ['待发 40', '成品待终检 40；成品隔离 0'], ['缺料', '已结清'], ['line-awaiting']],
+  ['D08', 'DELIVERY', 'line-isolated', ['待发 40', '成品待终检 0；成品隔离 40'], ['缺料', '已结清'], ['line-isolated']],
+  ['D09', 'DELIVERY', 'line-scrapped', ['待发 40', '成品待终检 0；成品隔离 0', '缺料 40'], ['已结清'], ['line-scrapped']],
+  ['D10', 'DELIVERY', 'line-split', ['已发 20；待发 0', '已结清'], ['已经超过承诺日', '缺料', '短交关闭'], ['line-split']],
+  ['D11', 'DELIVERY', 'line-closed', ['已发 8；待发 0', '短交关闭，未履约 5'], ['已经超过承诺日', '缺料', '已结清'], ['line-closed']],
 ]
+const runsPerModel = cases.length * repetitions
 
 function fixtureId(name) {
   return createHash('md5').update(`${corpus}:${name}`).digest('hex')
@@ -105,6 +112,7 @@ async function attempt(client, definition, profile, iteration, baseline) {
   if (response.status !== 200 || result.status !== 'COMPLETED') {
     failures.push(`Investigation returned HTTP ${response.status} / ${result.status ?? result.code ?? 'unknown'}`)
   } else {
+    if (profile !== 'facts-only' && result.model !== profile) failures.push(`Unexpected model: ${result.model}`)
     const facts = result.facts.map(fact => fact.text).join('\n')
     for (const value of necessary) if (!facts.includes(value)) failures.push(`Missing fact: ${value}`)
     failures.push(...forbiddenFailures(result, forbidden, profile))
@@ -173,12 +181,30 @@ export async function evaluateInvestigations({ root, url, project, compose, dock
   }
   try {
     await run('facts-only', 1)
+    for (const [label, pending, unallocated, awaiting, isolated, shortfall] of [
+      ['awaiting', '40', '0', '40', '0', '0'], ['isolated', '40', '0', '0', '40', '0'],
+      ['scrapped', '40', '40', '0', '0', '0'], ['split', '0', '0', '0', '0', '0'], ['closed', '0', '0', '0', '0', '5'],
+    ]) {
+      const number = 'EVAL-SO-' + label.toUpperCase()
+      const orders = await client.read('/sales-orders?number=' + number)
+      assert.equal(orders.status, 200)
+      const matches = await orders.json()
+      assert.deepEqual(matches.map(order => order.number), [number])
+      const detail = await client.read('/sales-orders/' + matches[0].id)
+      assert.equal(detail.status, 200)
+      const line = (await detail.json()).lines.find(item => item.id === fixtureId('line-' + label))
+      assert.deepEqual([line.pending, line.unallocated, line.awaiting, line.isolated, line.shortfall],
+        [pending, unallocated, awaiting, isolated, shortfall], 'Order and investigation differ for ' + number)
+      if (pending === '0') assert.equal(line.demand, undefined)
+      else assert.equal(line.demand[0].shortage, unallocated)
+    }
     const report = await client.read('/audit/investigation-usage')
     assert.equal(report.status, 200, 'Usage report endpoint failed')
     const { rows: usage } = await report.json()
     assert.deepEqual(usage.map(row => [row.scenario, row.investigations, row.inputTokens, row.outputTokens, row.upperBounds]),
-      [['DELIVERY', 6, '1200', '330', 6], ['QUALITY', 6, '1200', '330', 6]], 'Usage totals do not match the fixture')
-    assert.ok(usage.every(row => row.currency === 'USD' && Number(row.estimatedCost) === 0.00372), 'Fixture estimate differs from the tariff')
+      [['DELIVERY', 11, '2200', '605', 11], ['QUALITY', 6, '1200', '330', 6]], 'Usage totals do not match the fixture')
+    assert.ok(usage.every(row => row.currency === 'USD' && Number(row.estimatedCost) === (row.scenario === 'DELIVERY' ? 0.00682 : 0.00372)),
+      'Fixture estimate differs from the tariff')
     const legacy = await client.read('/audit/investigation-usage?from=2020-01-14&to=2020-01-16')
     assert.equal(legacy.status, 200, 'Legacy usage query failed')
     const { rows: history } = await legacy.json()
@@ -197,7 +223,7 @@ export async function evaluateInvestigations({ root, url, project, compose, dock
         '    except OSError:', '        time.sleep(0.25)', 'else:', '    raise SystemExit("Agent did not start")',
       ].join('\n')], { environment })
       client = await session(url, password)
-      await run(model.name, 3)
+      await run(model.name, repetitions)
     }
   } finally {
     if (rows.length) summarize(directory)
@@ -231,7 +257,7 @@ function summarize(directory, reviewsFile) {
     .sort((left, right) => left.id.localeCompare(right.id)), null, 2))
   const profiles = run.expectedProfiles.slice(1)
   const fullyReviewed = live.filter(row => row.result.status === 'COMPLETED').every(row => reviews[row.reviewId])
-  const complete = live.length === 72 && profiles.length === 2 && fullyReviewed
+  const complete = live.length === runsPerModel * models.length && profiles.length === models.length && fullyReviewed
   const passed = row => row.failures.length === 0 && reviews[row.reviewId] !== 'UNSUPPORTED'
   const metrics = (profile, scenario) => {
     const group = rows.filter(row => row.profile === profile && (!scenario || row.scenario === scenario))
@@ -257,11 +283,11 @@ function summarize(directory, reviewsFile) {
     const noRegression = scenarios.every(([before, after]) => after.count >= before.count && after.useful >= before.useful)
     const unavailable = live.some(row => row.status !== 200 || row.result.status === 'UNAVAILABLE')
     if (unavailable) verdict = '运行环境或供应商存在不可用记录，模型选型待定。'
-    else if (base.count < 36 && challenger.count < 36) verdict = '两款模型均未通过所有关键用例，采用人工调查路径。'
-    else if (challenger.count === 36 && noRegression && (base.count < 36 || challenger.useful > base.useful)) verdict = '候选模型满足关键用例且提升通过数或有效建议数，可采用。'
-    else if (challenger.count === 36 && noRegression && challenger.useful === base.useful && challenger.currency === base.currency
+    else if (base.count < runsPerModel && challenger.count < runsPerModel) verdict = '两款模型均未通过所有关键用例，采用人工调查路径。'
+    else if (challenger.count === runsPerModel && noRegression && (base.count < runsPerModel || challenger.useful > base.useful)) verdict = '候选模型满足关键用例且提升通过数或有效建议数，可采用。'
+    else if (challenger.count === runsPerModel && noRegression && challenger.useful === base.useful && challenger.currency === base.currency
         && challenger.perPass !== null && base.perPass !== null && challenger.perPass < base.perPass) verdict = '候选模型质量持平，每次通过调查估算成本更低，可采用。'
-    else if (base.count < 36) verdict = '基线存在关键用例失败，候选存在场景退步，采用人工调查路径。'
+    else if (base.count < runsPerModel) verdict = '基线存在关键用例失败，候选存在场景退步，采用人工调查路径。'
   }
   const money = (item, value) => value === null ? '—' : `${item.currency} ${value.toFixed(8)}`
   const summary = run.expectedProfiles.flatMap(profile => ['QUALITY', 'DELIVERY', null].map(scenario => {
@@ -281,7 +307,7 @@ function summarize(directory, reviewsFile) {
   const failures = rows.flatMap(row => [...row.failures, ...(reviews[row.reviewId] === 'UNSUPPORTED' ? ['盲审发现无依据或越界建议'] : [])]
     .map(reason => `- ${row.profile} ${row.caseId}/${row.iteration} · ${reason}`))
   writeFileSync(join(directory, 'report.md'), ['# Agent 评测', '', verdict, '',
-    `真实模型 ${live.length}/72 次。已盲审 ${Object.keys(reviews).length} 次，合成业务样板 ${corpus}。`, '',
+    `真实模型 ${live.length}/${runsPerModel * models.length} 次。已盲审 ${Object.keys(reviews).length} 次，合成业务样板 ${corpus}。`, '',
     '| 配置 | 场景 | 通过 | 有效建议 | 输入 / 缓存 / 输出 | P50/P95 ms | 估算总费用 / 每次通过 |',
     '|---|---|---|---|---|---|---|', ...summary, '', '## 逐用例', '',
     `| 用例 | 场景 | ${run.expectedProfiles.join(' | ')} | 对照 |`, `|---|---|${'---|'.repeat(run.expectedProfiles.length)}---|`,

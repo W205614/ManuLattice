@@ -108,9 +108,7 @@ class FinalInspectionService {
                 long amount=number(report,"quantity");
                 stock.post(factory,locked.lot().id(),id(report,"location_id"),id,id,"FINISHED_SCRAP",-amount,0,null);
                 stock.changeState(factory,locked.lot(),"SCRAPPED",id);
-                runs.freeCapacity(factory,locked.run().workId(),amount);
-                jdbc.update("UPDATE execution_batch SET released_quota=released_quota+?,version=version+1 WHERE factory_id=? AND id=?",
-                        amount,factory,locked.execution());
+                runs.releaseOutput(factory,locked.run().workId(),locked.execution(),amount);
             }
             jdbc.update("""
                     UPDATE final_inspection SET state=?,version=version+1,

@@ -175,6 +175,7 @@ class SchedulingService {
         return commands.once(scope,"start-production-step",key,List.of(step,expected),()->{
             var locked=runs.lockStep(factory,step); state(locked.step(),"PLANNED"); version(locked.step(),expected);
             requireRunOpen(locked.run());
+            runs.requireNoPendingException(factory,locked.execution());
             var booking=requireBooking(factory,step);
             UUID device=id(booking,"device_id");
             lockDevice(factory,device); requireEnabled(factory,device);
@@ -218,6 +219,7 @@ class SchedulingService {
         if(add(good,bad)==0) throw ApiException.invalid("报工须记录好品或废品。");
         return commands.once(scope,"report-production-step",key,List.of(step,input.version(),good,bad),()->{
             var locked=runs.lockStep(factory,step); state(locked.step(),"RUNNING"); version(locked.step(),input.version());
+            runs.requireNoPendingException(factory,locked.execution());
             lockDevice(factory,id(locked.step(),"actual_device_id"));
             availability.requireWorking(factory,id(locked.step(),"actual_device_id"),now());
             long cumulative=add(add(number(locked.step(),"good"),good),add(number(locked.step(),"bad"),bad));
@@ -239,6 +241,7 @@ class SchedulingService {
         String description=reason==null?"":reason.trim();
         return commands.once(scope,"complete-production-step",key,List.of(step,expected,description),()->{
             var locked=runs.lockStep(factory,step); state(locked.step(),"RUNNING"); version(locked.step(),expected);
+            runs.requireNoPendingException(factory,locked.execution());
             lockDevice(factory,id(locked.step(),"actual_device_id"));
             availability.requireWorking(factory,id(locked.step(),"actual_device_id"),now());
             long difference=number(locked.step(),"input")-number(locked.step(),"good")-number(locked.step(),"bad");

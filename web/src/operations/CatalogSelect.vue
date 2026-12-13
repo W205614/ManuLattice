@@ -28,6 +28,7 @@ const props = defineProps<{
   materialId?: string
   published?: boolean
   excludeId?: string
+  spareOnly?: boolean
   workId?: string
 }>()
 const value = defineModel<string>({ required: true })
@@ -56,6 +57,7 @@ async function load(next = 0) {
   if (props.materialId) queryParams.set('materialId', props.materialId)
   if (props.published) queryParams.set('published', 'true')
   if (balances.value) queryParams.set('availableOnly', 'true')
+  if (props.spareOnly) queryParams.set('spareOnly', 'true')
   if (props.workId) queryParams.set('workId', props.workId)
   const path = props.path
   const balanceSource = balances.value

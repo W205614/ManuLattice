@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import ModuleIcon from './ModuleIcon.vue'
 import { roleLabels } from './types'
 import type { Action, FactoryAccess } from './types'
 import { processInspectionBlocks, useOperations } from './operations/useOperations'
@@ -20,15 +22,23 @@ interface ProcessInspection { id: string; executionNumber: string; operation: st
 interface FinalInspection { id: string; number: string; lotNumber: string; executionNumber: string; state: 'DRAFT' | 'PENDING' | 'SCRAP_PENDING' }
 interface Downtime { id: string; taskId: string; code: string; name: string; kind: 'PLANNED' | 'ACTUAL'; startsAt: string }
 interface Recall { id: string; number: string; state: string; lotNumber: string; pendingItems: number }
-interface Queue { production: Production[]; deliveries: Delivery[]; receiving: Receiving[]; shipping: Order[]; incoming: Incoming[];
-  processInspection: ProcessInspection[];
-  finalInspection: FinalInspection[]; downtime: Downtime[]; recalls: Recall[] }
+interface PurchaseApproval { id: string; number: string; supplier: string }
+interface CountApproval { id: string; number: string; lotNumber: string }
+interface Maintenance { id: string; code: string; description: string; state: 'OPEN' | 'IN_PROGRESS'; dueDate?: string }
+interface QueueItem {
+  production: Production; deliveries: Delivery; receiving: Receiving; shipping: Order; incoming: Incoming
+  processInspection: ProcessInspection; finalInspection: FinalInspection; downtime: Downtime; recalls: Recall
+  purchaseApproval: PurchaseApproval; countApproval: CountApproval; maintenance: Maintenance
+}
+type Queue = { [K in keyof QueueItem]: (QueueItem[K] & { total: number })[] }
 
 const statuses = { ...processInspectionBlocks, REPORT: '工序执行中', FINISH: '待完工入库', SCHEDULE: '待预约', MISSED: '预约已过期', BOOKED: '已预约' }
 const finalStatuses = { DRAFT: '待录入终检', PENDING: '待审批终检', SCRAP_PENDING: '待审批成品报废' }
 const shortcuts = [
   { action: 'PRODUCTION_EXECUTE', section: 'production', label: '查看工单与执行批' },
   { action: 'PRODUCTION_PLAN', section: 'production', label: '查看工单与排产' },
+  { action: 'DELIVERY_INVESTIGATION', section: 'investigations', label: '调查订单交期风险' },
+  { action: 'QUALITY_INVESTIGATION', section: 'investigations', label: '调查批次质量影响' },
   { action: 'TRACE', section: 'trace', label: '按单号或批号追溯' },
   { action: 'STOCK_OPERATIONS', section: 'inventory', label: '查询批次和库存' },
   { action: 'RECEIVING', section: 'orders', label: '查看采购到货' },
@@ -47,6 +57,9 @@ const shortcuts = [
 ] satisfies { action: Action; section: string; label: string }[]
 const availableShortcuts = shortcuts.filter(item => accountActions.includes(item.action))
 const categories = [
+  { key: 'purchaseApproval', label: '采购审批', actions: ['PURCHASE_APPROVAL'] },
+  { key: 'countApproval', label: '盘点审批', actions: ['STOCK_APPROVAL'] },
+  { key: 'maintenance', label: '维护任务', actions: ['MAINTENANCE_WRITE'] },
   { key: 'production', label: '生产执行', actions: ['PRODUCTION_PLAN', 'PRODUCTION_EXECUTE'] },
   { key: 'receiving', label: '待收货', actions: ['RECEIVING'] },
   { key: 'shipping', label: '可发货', actions: ['SHIPMENT'] },
@@ -59,7 +72,12 @@ const categories = [
 ] satisfies { key: keyof Queue; label: string; actions: Action[] }[]
 const allowedCategories = categories.filter(category => category.actions.some(action => accountActions.includes(action)))
 const canQueue = allowedCategories.length > 0
-const category = ref<keyof Queue>(allowedCategories[0]?.key ?? 'production')
+const route = useRoute()
+const router = useRouter()
+const category = computed<keyof Queue>({
+  get: () => allowedCategories.find(item => item.key === route.query.category)?.key ?? allowedCategories[0]?.key ?? 'production',
+  set: key => { void router.replace({ query: { category: key } }) },
+})
 const queue = ref<Queue>()
 const page = ref(0)
 const count = ref(0)
@@ -67,8 +85,16 @@ const hasMore = ref(false)
 const pageSize = 20
 const items = computed(() => {
   if (!queue.value) return []
-  const { production, deliveries, receiving, shipping, incoming, processInspection, finalInspection, downtime, recalls } = queue.value
-  return [
+  const { production, deliveries, receiving, shipping, incoming, processInspection, finalInspection,
+    downtime, recalls, purchaseApproval, countApproval, maintenance } = queue.value
+  const rows = [
+    ...purchaseApproval.map(row => ({ id: row.id, title: `${row.number} · ${row.supplier}`, context: '采购申请',
+      status: '待审批采购', priority: false, section: 'purchase', query: { application: row.id } })),
+    ...countApproval.map(row => ({ id: row.id, title: `${row.number} · ${row.lotNumber}`, context: '库存盘点',
+      status: '待审批盘点', priority: false, section: 'inventory', query: { count: row.id } })),
+    ...maintenance.map(row => ({ id: row.id, title: `${row.code} · ${row.description}`,
+      context: row.dueDate ? '计划日期 ' + row.dueDate : '维护任务', status: row.state === 'OPEN' ? '待领取' : '进行中',
+      priority: false, section: 'maintenance', query: { task: row.id } })),
     ...downtime.map(row => ({ id: row.id, title: `${row.code} · ${row.name}`, context: '开始于 ' + localTime.format(new Date(row.startsAt)),
       status: row.kind === 'ACTUAL' ? '实际停机' : '计划停机', priority: row.kind === 'ACTUAL', section: 'maintenance', query: { task: row.taskId } })),
     ...deliveries.map(row => ({ id: row.id, title: `${row.number} · ${row.customer}`, context: '承诺日期 ' + row.dueDate,
@@ -91,6 +117,7 @@ const items = computed(() => {
       status: row.state === 'PENDING' ? '待审批' : row.pendingItems ? `${row.pendingItems} 项待处置` : '待提交结案',
       priority: true, section: 'recalls', query: { recall: row.id } })),
   ]
+  return props.full ? rows : rows.sort((a, b) => Number(b.priority) - Number(a.priority))
 })
 
 async function load(nextPage = page.value) {
@@ -101,7 +128,7 @@ async function load(nextPage = page.value) {
     ))
     if (!next) return
     queue.value = { production: [], deliveries: [], receiving: [], shipping: [], incoming: [], processInspection: [],
-      finalInspection: [], downtime: [], recalls: [], [selected]: next.items }
+      finalInspection: [], downtime: [], recalls: [], purchaseApproval: [], countApproval: [], maintenance: [], [selected]: next.items }
     count.value = next.total
     page.value = nextPage
     hasMore.value = next.hasMore
@@ -115,12 +142,21 @@ onMounted(() => { if (canQueue) void load() })
 watch(category, () => {
   if (props.full && canQueue) {
     queue.value = undefined
+    hasMore.value = false
+    page.value = 0
     void load(0)
   }
 })
 </script>
 
 <template>
+  <div v-if="!full && queue && !problem && !loading" class="category-summary" aria-label="按类别查看待办">
+    <RouterLink v-for="entry in allowedCategories" :key="entry.key"
+      :to="{ name: 'factory', params: { factoryId, section: 'work-queue' }, query: { category: entry.key } }">
+      <span>{{ entry.label }}</span>
+      <strong>{{ queue[entry.key][0]?.total ?? 0 }}</strong>
+    </RouterLink>
+  </div>
   <div class="overview task-overview" :class="{ 'full-queue': full }">
     <section v-if="canQueue" class="panel work-queue">
       <div class="panel-heading">
@@ -138,17 +174,21 @@ watch(category, () => {
         <p v-if="category==='deliveries'">含到期未发和未来 7 天内存在排产或停机风险的订单。</p>
         <p v-if="!loading && !problem" role="status">共 {{ count }} 条</p>
       </div>
+      <p v-if="!full && queue && !problem && !loading && allowedCategories.some(entry => (queue?.[entry.key][0]?.total ?? 0) > 8)" class="preview-hint">
+        各类最多预览 8 条。选择上方类别可查看全部记录。
+      </p>
       <p v-if="loading" role="status">正在读取待办…</p>
       <p v-else-if="problem" class="notice error" role="alert">{{ problem }}</p>
       <ul v-else-if="items.length" class="queue-items" aria-label="待办与异常">
         <li v-for="item in items" :key="item.id">
           <RouterLink :to="{ name: 'factory', params: { factoryId, section: item.section }, query: item.query }">
-            <span><strong>{{ item.title }}</strong><small v-if="item.context">{{ item.context }}</small></span>
+            <ModuleIcon :section="item.section"/>
+            <span class="task-label"><strong>{{ item.title }}</strong><small v-if="item.context">{{ item.context }}</small></span>
             <span class="status" :class="{ urgent: item.priority }">{{ item.status }}</span>
           </RouterLink>
         </li>
       </ul>
-      <p v-else>当前暂无待处理记录。</p>
+      <p v-else class="empty-queue">当前暂无待处理记录。</p>
       <div v-if="full && (page || hasMore)" class="actions" aria-label="待办分页">
         <button :disabled="!page || loading" @click="load(page-1)">上一页</button>
         <button :disabled="!hasMore || loading" @click="load(page+1)">下一页</button>
@@ -164,8 +204,9 @@ watch(category, () => {
         <h3>常用操作</h3>
         <ul class="module-list">
           <li v-for="item in availableShortcuts" :key="item.action">
-            <RouterLink :to="{ name: 'factory', params: { factoryId, section: item.section } }">
-              {{ item.label }} <span aria-hidden="true">→</span>
+            <RouterLink :to="{ name: 'factory', params: { factoryId, section: item.section },
+              query: item.action === 'DELIVERY_INVESTIGATION' ? { scenario: 'DELIVERY' } : undefined }">
+              <ModuleIcon :section="item.section"/>{{ item.label }} <span aria-hidden="true">→</span>
             </RouterLink>
           </li>
         </ul>
@@ -175,16 +216,50 @@ watch(category, () => {
 </template>
 
 <style scoped>
-.task-overview { grid-template-columns: minmax(0, 2fr) minmax(13rem, 1fr); align-items: start; }
-.task-overview:not(:has(.work-queue)) { grid-template-columns: minmax(0, 30rem); }
-.task-overview.full-queue { grid-template-columns: minmax(0, 1fr); }
-.work-shortcuts h2 { margin: 0; }
-.queue-items { list-style: none; margin: 0; padding: 0; }
+.category-summary {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  border-radius: .7rem; color: white; background: linear-gradient(115deg, #103c35, #196253);
+  padding: .72rem; gap: .35rem;
+}
+.category-summary a {
+  display: flex; align-items: center; justify-content: space-between; gap: .6rem; padding: .6rem 1rem;
+  border-radius: .42rem; color: inherit; text-decoration: none; background-color: #ffffff0c;
+}
+.category-summary a:hover { background-color: #ffffff21; }
+.category-summary a:focus-visible { outline-color: white; }
+.category-summary a span { color: #d5eee6; font-size: .92rem; }
+.category-summary a strong { font-size: 1.7rem; line-height: 1.3; }
+.task-overview { grid-template-columns: minmax(0, 2fr) minmax(14rem, 1fr); align-items: start; }
+.task-overview:not(:has(.work-queue)), .task-overview.full-queue { grid-template-columns: minmax(0, 1fr); }
+.task-overview:not(:has(.work-queue)) .module-list {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .75rem;
+}
+.task-overview:not(:has(.work-queue)) .module-list li { border: 1px solid var(--line); border-radius: .45rem; padding: .7rem; }
+.work-shortcuts h2, .module-list li + li { margin: 0; }
+.module-list li + li { padding-top: 0; }
+.module-list a { align-items: center; justify-content: flex-start; gap: .6rem; text-decoration: none; min-height: 2.9rem; }
+.module-list a span { margin-left: auto; }
+.module-list a:hover { text-decoration: underline; }
+.preview-hint, .empty-queue { color: var(--muted); font-size: .9rem; margin-bottom: .6rem; }
+.empty-queue { text-align: center; background: #f5f9f7; padding: 1.8rem .5rem; margin-bottom: 0; }
+.queue-items { list-style: none; margin: 1rem 0 0; padding: 0; }
 .queue-items li { border-top: 1px solid var(--line); }
-.queue-items a { display: flex; justify-content: space-between; align-items: center; gap: .55rem; padding: .75rem .2rem; text-decoration: none; }
+.queue-items a { display: flex; align-items: center; gap: .8rem; padding: .95rem .35rem; text-decoration: none; }
+.queue-items a:hover { background: #f4f9f7; }
 .queue-items a:hover strong { text-decoration: underline; }
-.queue-items small { display: block; margin-top: .28rem; }
-.queue-items .status { flex-shrink: 0; font-size: .86rem; }
-.queue-items .urgent { background: #f7e9e6; border-color: #eacbc4; color: var(--red); }
-@media (max-width: 740px) { .task-overview { grid-template-columns: minmax(0, 1fr); } }
+.queue-items .task-label { overflow-wrap: anywhere; color: #16342d; }
+.queue-items small { display: block; margin-top: .22rem; font-size: .87rem; }
+.queue-items .status { margin-left: auto; text-align: center; flex-shrink: 0; font-size: .82rem; background: #edf6f1; border: 0; }
+.queue-items .urgent { background: #fff1ee; color: var(--red); font-weight: 600; }
+@media (max-width: 740px) {
+  .task-overview { grid-template-columns: minmax(0, 1fr); }
+  .category-summary { grid-template-columns: repeat(auto-fit, minmax(6.3rem, 1fr)); gap: .3rem; padding: .5rem; }
+  .category-summary a { padding: .45rem; min-height: 2.75rem; gap: .3rem; overflow-wrap: anywhere; }
+  .category-summary a span { font-size: .85rem; }
+  .category-summary a strong { font-size: 1.2rem; }
+  .queue-items a { padding-inline: 0; gap: .5rem; }
+  .queue-items .module-icon { display: none; }
+  .queue-items .status { max-width: 7rem; }
+  .work-queue .panel-heading { gap: .35rem; }
+}
 </style>

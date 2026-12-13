@@ -24,8 +24,9 @@ class InventoryController {
                     @RequestParam(defaultValue = "25") @Min(1) @Max(100) int size,
                     @RequestParam(defaultValue = "") @Size(max = 100) String q,
                     @RequestParam(required = false) UUID workId, @RequestParam(required = false) UUID lotId,
-                    @RequestParam(defaultValue = "false") boolean availableOnly) {
-        return stock.balances(factory,UUID.fromString(actor),state,locationId,offset,size,q.strip(),workId,lotId,availableOnly);
+                    @RequestParam(defaultValue = "false") boolean availableOnly,
+                    @RequestParam(defaultValue = "false") boolean spareOnly) {
+        return stock.balances(factory,UUID.fromString(actor),state,locationId,offset,size,q.strip(),workId,lotId,availableOnly,spareOnly);
     }
 
     @GetMapping("/lots/{id}")
@@ -48,8 +49,9 @@ class InventoryController {
 
     @GetMapping("/counts")
     Object counts(@AuthenticationPrincipal(expression = "username") String actor, @PathVariable UUID factory,
-                  @RequestParam(defaultValue = "0") @Min(0) int offset,@RequestParam(defaultValue = "25") @Min(1) @Max(100) int size) {
-        return stock.counts(factory,UUID.fromString(actor),offset,size);
+                  @RequestParam(defaultValue = "0") @Min(0) int offset,@RequestParam(defaultValue = "25") @Min(1) @Max(100) int size,
+                  @RequestParam(required = false) UUID id) {
+        return stock.counts(factory,UUID.fromString(actor),id,offset,size);
     }
 
     @PostMapping("/counts")
