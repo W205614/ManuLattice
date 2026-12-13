@@ -44,7 +44,7 @@ input:not([type="checkbox"]), textarea { width: 100%; min-width: 0; }
 input[type="checkbox"] { width: 1rem; height: 1rem; }
 textarea { min-height: 4.5rem; resize: vertical; }
 :focus-visible { outline: 2px solid #087565; outline-offset: 2px; }
-label { display: grid; gap: .42rem; min-width: 0; }
+label { display: grid; grid-template-columns: minmax(0, 1fr); gap: .42rem; min-width: 0; }
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
 .actions { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; }
 .eyebrow { font-family: "Aptos Mono", Consolas, monospace; font-size: .86rem; color: var(--muted); }

@@ -23,7 +23,11 @@
 ![第二笔发货关联执行批及其投入的原料和加工设备](docs/screenshots/shipment-trace.png)
 
 <details>
-<summary>查看订单交付和来料检验</summary>
+<summary>查看车间操作、订单交付和来料检验</summary>
+
+操作员在手机宽度下核对第二批 40 件的实际设备、工序结果和领料记录。
+
+<img src="docs/screenshots/pilot-mobile-operation.png" alt="390 像素宽度下的执行批和工序卡片" width="320">
 
 客户订单已发完，可核对两笔发货单。
 

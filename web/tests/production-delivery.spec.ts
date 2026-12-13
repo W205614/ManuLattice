@@ -71,6 +71,14 @@ test('从接单和备料到 60 加 40 发货，按第二批发货反查实际来
       const choice=page.getByRole('combobox',{name:'订单行',exact:true})
       await expect(choice).toContainText('WEB3-BRACKET')
       await choice.selectOption({index:1})
+      for (const width of [390,768,1280]) {
+        await page.setViewportSize({width,height:720})
+        expect(await choice.evaluate(field => {
+          const box=field.getBoundingClientRect()
+          const label=field.closest('label')!.getBoundingClientRect()
+          return box.right<=label.right+1 && box.right<=window.innerWidth
+        })).toBe(true)
+      }
     }
     const started=Date.now()
     const pending=page.waitForResponse(response=>response.url().endsWith('/investigations')&&response.request().method()==='POST')

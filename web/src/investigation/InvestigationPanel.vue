@@ -100,12 +100,12 @@ async function investigate() {
   <section class="panel stack">
     <h2>调查助手</h2>
     <p>按当前工厂权限核对业务事实和来源。模型仅提供核实建议，放行、补料和排产仍由对应岗位办理。</p>
-    <form class="form-fields" @submit.prevent="investigate">
+    <form class="investigation-fields" @submit.prevent="investigate">
       <label>场景<select v-model="scenario" :disabled="loading"><option v-for="kind in can" :key="kind" :value="kind">{{ scenarios[kind] }}</option></select></label>
       <label>{{ scenario === 'QUALITY' ? '批号或批次 ID' : '客户订单号或订单行 ID' }}
         <input v-model.trim="reference" required maxlength="100" :disabled="loading" placeholder="输入完整编号或扫描">
       </label>
-      <label v-if="lines.length">订单行
+      <label v-if="lines.length" class="order-line">订单行
         <select v-model="lineId" required :disabled="loading">
           <option disabled value="">选择订单行</option>
           <option v-for="(line, index) in lines" :key="line.id" :value="line.id">
@@ -144,3 +144,10 @@ async function investigate() {
     </template>
   </section>
 </template>
+
+<style scoped>
+.investigation-fields { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
+.investigation-fields label { flex: 1 1 12rem; }
+.investigation-fields .order-line { flex: 2 1 20rem; }
+.investigation-fields button { flex: 0 0 auto; padding-inline: 1.5rem; }
+</style>

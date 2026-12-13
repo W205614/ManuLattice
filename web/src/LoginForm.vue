@@ -28,7 +28,7 @@ async function submit() {
   <main class="login-layout">
     <div class="login-visual">
       <h2>多工厂离散制造运营平台</h2>
-      <p>从采购到交付，跨岗位协同处理订单。<br>按批次追溯生产记录，用 AI 调查质量异常与交期风险。</p>
+      <p>从采购到交付，跨岗位协同处理订单。<br>按批次追溯，用 AI 调查质量异常和交期风险。</p>
       <svg viewBox="0 0 500 260" aria-hidden="true" stroke="#a4decb" stroke-width="1.6" stroke-linejoin="round" fill="none">
         <defs>
           <g id="crate">
