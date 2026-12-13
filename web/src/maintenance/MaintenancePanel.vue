@@ -109,7 +109,7 @@ watch(() => route.query.task, id => {
     <div class="actions"><button :disabled="loading || page === 0" @click="load(page - 1)">上一页</button>
       <button :disabled="loading || tasks.length < 100" @click="load(page + 1)">下一页</button></div>
     <template v-if="current">
-      <h3>{{ current.deviceCode }} · {{ labels[current.kind] }}</h3>
+      <h3>{{ current.deviceCode }} · {{ labels[current.kind] }} · {{ current.description }}</h3>
       <p v-if="current.completion">{{ current.completion }}</p>
       <div v-if="writable && current.state === 'OPEN'"><button :disabled="pending" @click="command('/' + current.id + '/claim', { version: current.version })">领取维护</button></div>
       <form v-if="writable && current.state === 'IN_PROGRESS' && current.assignee === accountId" class="member-form stack"
