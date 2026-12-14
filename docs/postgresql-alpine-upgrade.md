@@ -1,11 +1,11 @@
 # ManuLattice 数据库备份、迁移与回退
 
-以下步骤适用于将 v0.3.0 的 Trixie 数据库迁至 Alpine，也适用于从 v0.3.1 Alpine 升级到 v0.4.0 时保留原 V5 卷。新安装可直接按 [README](../README.md#运行-v040) 启动。
+以下步骤适用于将 v0.3.0 的 Trixie 数据库迁至 Alpine，也适用于从 v0.3.1 Alpine 升级到 v0.4.x 时保留原 V5 卷。新安装可直接按 [README](../README.md#运行-v041) 启动。
 
 | 来源 | 默认卷 | 切换时注意 |
 | --- | --- | --- |
 | v0.3.0 Trixie | `<项目名>_database` | 逻辑导出后恢复到新的 Alpine 卷，在目标系统重建索引 |
-| v0.3.1 Alpine | `<项目名>_database_alpine` | 与 v0.4.0 同名。保留 V5 原卷时必须指定另一个目标卷 |
+| v0.3.1 Alpine | `<项目名>_database_alpine` | 与 v0.4.x 同名。保留 V5 原卷时必须指定另一个目标卷 |
 
 迁移期间保留旧卷、Compose 文件、镜像引用和私有配置。以下示例假设原项目名为 `manulattice`，演练项目名为 `manulattice-restore`。按实际安装替换，确认演练项目和目标卷未被使用。
 
@@ -25,7 +25,7 @@ docker compose -p manulattice -f compose.yaml -f compose.images.yaml stop db
 
 ## 恢复与切换
 
-先在 v0.4.0 检出中使用独立 Compose 项目名、空数据库卷和空闲 Web 端口验证恢复。配置数据库口令和目标应用镜像后，只启动数据库并创建应用角色。导入完成后再启动整套服务。此时 Flyway 会执行尚未应用的迁移，直至 V6。
+先在目标版本的检出中使用独立 Compose 项目名、空数据库卷和空闲 Web 端口验证恢复。配置数据库口令和目标应用镜像后，只启动数据库并创建应用角色。导入完成后再启动整套服务。此时 Flyway 会执行尚未应用的迁移，直至 V6。
 
 ```sh
 docker compose -p manulattice-restore -f compose.yaml -f compose.images.yaml up -d --wait db
