@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   publish:
-    if: github.repository == 'W205614/ManuLattice'
+    if: github.repository == 'WangJinyangX/ManuLattice'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:

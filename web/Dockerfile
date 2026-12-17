@@ -17,6 +17,6 @@ COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /build/dist /usr/share/nginx/html
 COPY --from=build /third-party /usr/share/licenses/manulattice/npm
 COPY --from=project_legal /LICENSE /THIRD_PARTY.md /usr/share/licenses/manulattice/
-LABEL org.opencontainers.image.source="https://github.com/W205614/ManuLattice" \
+LABEL org.opencontainers.image.source="https://github.com/WangJinyangX/ManuLattice" \
       org.opencontainers.image.licenses="MIT"
 EXPOSE 8080
