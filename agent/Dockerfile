@@ -11,7 +11,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/opt/requirements
 COPY --from=build /opt/requirements /opt/requirements
 COPY app.py .
 COPY --from=project_legal /LICENSE /THIRD_PARTY.md /usr/share/licenses/manulattice/
-LABEL org.opencontainers.image.source="https://github.com/W205614/ManuLattice" \
+LABEL org.opencontainers.image.source="https://github.com/WangJinyangX/ManuLattice" \
       org.opencontainers.image.licenses="MIT"
 USER 10002:10002
 EXPOSE 8090

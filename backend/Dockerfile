@@ -15,7 +15,7 @@ RUN release="$(cut -d. -f1,2 /etc/alpine-release)" \
 WORKDIR /opt/app
 COPY --from=build /build/target/manulattice.jar /build/HttpHealthProbe.class ./
 COPY --from=project_legal /LICENSE /THIRD_PARTY.md /usr/share/licenses/manulattice/
-LABEL org.opencontainers.image.source="https://github.com/W205614/ManuLattice" \
+LABEL org.opencontainers.image.source="https://github.com/WangJinyangX/ManuLattice" \
       org.opencontainers.image.licenses="MIT"
 USER 10001:10001
 EXPOSE 8080
